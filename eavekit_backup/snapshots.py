@@ -43,8 +43,11 @@ def _drop_new_settings(source: Path, target: Path) -> None:
 def _counts(conn) -> dict[str, int]:
     """各表几条。不记日志的表（UNLOGGED）是临时数据，备份不带它的内容，也就不数。"""
     quote = conn.dialect.identifier_preparer.quote
-    short = set(conn.scalars(text("SELECT relname FROM pg_class WHERE relpersistence = 'u' AND relnamespace = current_schema()::regnamespace")))
-    return {t: conn.scalar(text(f"SELECT count(*) FROM {quote(t)}")) for t in sorted(set(inspect(conn).get_table_names()) - short)}
+    return {t: conn.scalar(text(f"SELECT count(*) FROM {quote(t)}")) for t in sorted(set(inspect(conn).get_table_names()) - _short(conn))}
+
+
+def _short(conn) -> set[str]:
+    return set(conn.scalars(text("SELECT relname FROM pg_class WHERE relpersistence = 'u' AND relnamespace = current_schema()::regnamespace")))
 
 
 def library(ops) -> Repo:
@@ -165,11 +168,12 @@ def drill(ops) -> dict:
             head = restore(ops, name, temp.render_as_string(hide_password=False))
             engine = create_engine(temp)
             with engine.connect() as copy:
-                found = _counts(copy)
+                found, short = _counts(copy), _short(copy)
             engine.dispose()
         finally:
             conn.execute(text(f"DROP DATABASE IF EXISTS {drill} WITH (FORCE)"))
     admin.dispose()
-    if found != head["table_counts"]:
-        raise RuntimeError(f"恢复出来的条数对不上：备份时 {head['table_counts']}，恢复后 {found}")
+    then = {t: n for t, n in head["table_counts"].items() if t not in short}  # 0.2.1 以前的备份连临时表也数了
+    if found != then:
+        raise RuntimeError(f"恢复出来的条数对不上：备份时 {then}，恢复后 {found}")
     return head

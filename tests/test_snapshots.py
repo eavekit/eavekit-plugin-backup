@@ -80,6 +80,16 @@ def test_temporary_tables_come_back_empty(ops, db):
         db.execute(text("DROP DATABASE backup_restored WITH (FORCE)"))
 
 
+def test_old_backups_counted_temporary_tables_too(ops, db, monkeypatch):
+    """只升级了一半：备份是旧版做的，演练是新版做的。"""
+    db.execute(text("CREATE UNLOGGED TABLE marks (tag text)"))
+    db.execute(text("INSERT INTO marks VALUES ('临时的')"))
+    with monkeypatch.context() as old:
+        old.setattr(b, "_short", lambda conn: set())
+        b.create(ops)
+    assert b.drill(ops)["table_counts"]["marks"] == 1
+
+
 def test_drill_notices_a_bad_backup(ops):
     b.create(ops)
     file = next(Path(ops.folder).glob("objects/*/*"))
