@@ -62,9 +62,9 @@ def read(folder: str | Path, name: str):
 
 
 class Notes:
-    def __init__(self, folder: Path, ask=lambda: ""):
-        """ask() 给出“现在备一次”写在哪个文件，空着就是没开。"""
-        self.folder, self.started, self.ask = folder, time.time(), ask
+    def __init__(self, folder: Path, ask=lambda: "", away=lambda: True):
+        """ask() 给出“现在备一次”写在哪个文件，空着就是没开。away() 是没有异地备份时要不要提醒。"""
+        self.folder, self.started, self.ask, self.away = folder, time.time(), ask, away
 
     def items(self) -> list[dict]:
         """有哪些备份，新的在前。名单是备份的命令写下的，站点打不开备份。"""
@@ -106,7 +106,9 @@ class Notes:
             try:
                 got = json.loads((self.folder / f"{job}.json").read_text("utf-8"))
             except FileNotFoundError:
-                if job == "send-backups":  # 没设置异地备份
+                if job == "send-backups":  # 没设置异地备份。本机备成过才说，不然一装好就催
+                    if self.away() and (read(self.folder, "backup") or {}).get("ok"):
+                        out["backup away"] = "还没有异地备份。服务器坏了，备份会和数据一起没"
                     continue
                 got = {"at": self.started, "ok": True}  # 刚装好，还没轮到它
             except ValueError:

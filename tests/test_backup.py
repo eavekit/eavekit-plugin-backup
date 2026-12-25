@@ -27,6 +27,23 @@ def test_failed_then_fixed(found, site):
     note(folder, "backup", False, "连不上数据库")
     assert found() == {"backup": "备份没成功：连不上数据库"}
     note(folder, "backup", True)
+    note(folder, "send-backups", True)
+    assert found() == {}
+
+
+def test_only_on_this_machine(found, site):
+    """本机备成了，却没往别处传过，一直提醒；传过一次，或者站点说不用，就不说了。"""
+    folder = site.data_dir("backup")
+    note(folder, "backup", False, "连不上数据库")
+    assert set(found()) == {"backup"}  # 本机都没备成，先管这个
+    note(folder, "backup", True)
+    assert found() == {"away": "还没有异地备份。服务器坏了，备份会和数据一起没"}
+    site.stored["backup_away"] = False
+    assert found() == {}
+    site.stored["backup_away"] = True
+    note(folder, "send-backups", False, "连不上对象存储")
+    assert set(found()) == {"send-backups"}
+    note(folder, "send-backups", True)
     assert found() == {}
 
 
@@ -40,7 +57,7 @@ def test_stopped_running(found, site):
 
 
 def test_never_ran(found, kit):
-    """刚装好不报；过了一天多还没跑过才报。没设置异地备份的不管。"""
+    """刚装好不报；过了一天多还没跑过才报。"""
     assert found() == {}
     kit.plugins[0].notes.started -= 27 * 3600
     assert set(found()) == {"backup"}
@@ -86,7 +103,7 @@ def test_back_up_now(client, site, kit, found, tmp_path):
     (folder / "backup.json").write_text(json.dumps({**data, "at": time.time() - 9000, "ok": True}), "utf-8")
     assert "一直没跑" in found()["asked"]
     note(folder, "backup", True)
-    assert page()["asked"] is None and found() == {}
+    assert page()["asked"] is None and "asked" not in found()
 
 
 def test_the_command_keeps_its_own_pace(client, site, tmp_path):

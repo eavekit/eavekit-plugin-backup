@@ -13,15 +13,18 @@ class Backup(Plugin):
     title = "备份"
     tags = ("数据", "安全")
     protocol = "0.1"
-    version = "0.2.6"
+    version = "0.2.7"
     project = "eavekit/eavekit-plugin-backup"
     needs = ("storage",)
     permissions = (Permission("backup:read", "看备份跑得怎样", "备份"), Permission("backup:run", "现在备一次", "备份"))
-    settings = (Setting("backup_ask", "“现在备一次”写在哪", "", "站点能写的一个文件，空着就不开", careful=True),)
+    settings = (
+        Setting("backup_ask", "“现在备一次”写在哪", "", "站点能写的一个文件，空着就不开", careful=True),
+        Setting("backup_away", "没有异地备份时提醒", True, "硬盘坏了，本机的备份会和数据一起没。另有办法存到别处的，可以关掉"),
+    )
     slots = {"monitor.checks": "troubles"}
 
     def setup(self, kit):
-        self.kit, self.notes = kit, Notes(kit.host.data_dir("backup"), lambda: kit.host.setting("backup_ask"))
+        self.kit, self.notes = kit, Notes(kit.host.data_dir("backup"), lambda: kit.host.setting("backup_ask"), lambda: kit.host.setting("backup_away"))
 
     def start(self):
         self.notes.started = time.time()  # 从现在起算多久没备份，停用的那段不算
