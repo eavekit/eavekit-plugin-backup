@@ -1,13 +1,13 @@
 // 现成的备份页，在后台安装时由插件管理加载。站点也可以不用它，照 index.js 自己写
 import { h } from 'vue'
-import { definePlugin } from 'eavekit-web'
 import { backupPlugin, createBackup } from './index.js'
-import { ago, page, size, stamp } from './parts.js'
+import { ago, inZone, page, size, stamp } from './parts.js'
 
 // 从来没往别处传过
 const alone = j => j.job === 'send-backups' && !j.at
 
 export const createPage = host => {
+  inZone(host)
   const backup = createBackup(host)
   const load = async ({ s }) => { s.got = await backup.load() }
   const now = k => async () => { await backup.now(); await load(k); k.say('记下了，服务器过一会儿就备') }
@@ -50,10 +50,9 @@ export const createLast = host => {
   })
 }
 
-export default host => definePlugin({
-  ...backupPlugin({ menus: [{ path: '/backups', title: '备份', component: createPage(host) }] }),
+export default host => backupPlugin({
   blocks: [
-    { id: 'all', path: '/backups', fits: ['page', 'settings'], perm: 'backup:read' },
+    { id: 'all', path: '/backups', title: '备份', component: createPage(host), fits: ['page', 'settings'], perm: 'backup:read' },
     { id: 'last', title: '上次备份', component: createLast(host), fits: ['home', 'side', 'dialog', 'top'], at: ['home'], perm: 'backup:read', order: 70 }
   ]
 })
