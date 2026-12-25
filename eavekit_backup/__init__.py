@@ -12,7 +12,8 @@ class Backup(Plugin):
     name = "backup"
     title = "备份"
     protocol = "0.1"
-    version = "0.2.3"
+    version = "0.2.4"
+    project = "eavekit/eavekit-plugin-backup"
     needs = ("storage",)
     permissions = (Permission("backup:read", "看备份跑得怎样", "备份"), Permission("backup:run", "现在备一次", "备份"))
     settings = (Setting("backup_ask", "“现在备一次”写在哪", "", "站点能写的一个文件，空着就不开", careful=True),)

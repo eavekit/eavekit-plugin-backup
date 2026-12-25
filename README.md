@@ -34,6 +34,8 @@ kit = Kit(Site(), [Backup()])
 
 两份配置怎么写、所有命令、怎么恢复，都在 [docs/commands.md](docs/commands.md)。
 
+页面用现成的：`import backup from 'eavekit-backup-web/page.js'`，把 `backup(host)` 放进 `createKit` 的 `plugins`。装了插件管理的站点，在后台装上就有。
+
 要协议 0.1，不用参数。只能备份 PostgreSQL，要有版本不低于数据库的 `pg_dump`、`pg_restore` 和 `psql`。
 
 不要它：从清单里去掉，重启。命令和这个开关无关，一直能用。
@@ -74,6 +76,10 @@ kit = Kit(Site(), [Backup()])
 去掉插件后，备份文件和定时任务都还在，照常备份，只是没人提醒。不再要备份了，先停掉定时任务，再删备份文件夹。
 
 ## 升级记录
+
+### 0.2.4
+
+后台有现成的备份页，装了插件管理的站点，装上就有。要框架 0.1.10。没有升级步骤，能直接退回 0.2.3。
 
 ### 0.2.3
 
