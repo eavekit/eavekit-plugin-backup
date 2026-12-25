@@ -27,4 +27,30 @@ export const createPage = host => {
   })
 }
 
-export default host => definePlugin(backupPlugin({ menus: [{ path: '/backups', title: '备份', component: createPage(host) }] }))
+/** 上次备份怎样，放在首页、侧边栏这些地方。放在顶栏是一个按钮，不能备或正在等的时候不出现 */
+export const createLast = host => {
+  const backup = createBackup(host)
+  const load = async ({ s }) => { s.got = await backup.load() }
+  const now = k => async () => { await backup.now(); await load(k); if (host.say) host.say('记下了，服务器过一会儿就备'); else if (!k.strip) k.say('记下了，服务器过一会儿就备') }
+  return page('backup', '上次备份', {
+    small: true, state: { got: null }, load, fresh: true, again: () => host.changed?.('/admin/backups'),
+    view: k => {
+      const { items, jobs, disk, asked, can_ask: can } = k.s.got, may = can && host.can('backup:run') && !asked
+      if (k.strip) return may && k.act('现在备一次', now(k))
+      const bad = jobs.find(j => j.ok === false || j.late), good = items.find(x => !x.bad)
+      return [
+        h('p', [good ? `${ago(good.at)}，${size(good.size)}` : '还没有备份', h('small', `硬盘还剩 ${size(disk.free)}`)]),
+        bad && h('p', { class: 'bad' }, bad.ok === false ? `${bad.name}没成：${bad.text}` : `${bad.name}太久没跑了`),
+        h('div', { class: 'acts' }, [may ? k.act('现在备一次', now(k)) : asked && h('span', { class: 'none' }, '正等着服务器来备'), host.go && k.button('看全部', () => { k.shut(); host.go('/backups') })])
+      ]
+    }
+  })
+}
+
+export default host => definePlugin({
+  ...backupPlugin({ menus: [{ path: '/backups', title: '备份', component: createPage(host) }] }),
+  blocks: [
+    { id: 'all', path: '/backups', fits: ['page', 'settings'], perm: 'backup:read' },
+    { id: 'last', title: '上次备份', component: createLast(host), fits: ['home', 'side', 'dialog', 'top'], at: ['home'], perm: 'backup:read', order: 70 }
+  ]
+})
