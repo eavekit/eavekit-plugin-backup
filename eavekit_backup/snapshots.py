@@ -41,8 +41,10 @@ def _drop_new_settings(source: Path, target: Path) -> None:
 
 
 def _counts(conn) -> dict[str, int]:
+    """各表几条。不记日志的表（UNLOGGED）是临时数据，备份不带它的内容，也就不数。"""
     quote = conn.dialect.identifier_preparer.quote
-    return {t: conn.scalar(text(f"SELECT count(*) FROM {quote(t)}")) for t in sorted(inspect(conn).get_table_names())}
+    short = set(conn.scalars(text("SELECT relname FROM pg_class WHERE relpersistence = 'u' AND relnamespace = current_schema()::regnamespace")))
+    return {t: conn.scalar(text(f"SELECT count(*) FROM {quote(t)}")) for t in sorted(set(inspect(conn).get_table_names()) - short)}
 
 
 def library(ops) -> Repo:
@@ -131,7 +133,7 @@ def create(ops, now: datetime | None = None) -> dict:
     with tempfile.TemporaryDirectory() as temp, engine.begin() as conn:
         snapshot, dump = conn.scalar(text("SELECT pg_export_snapshot()")), Path(temp) / "dump"
         counts = _counts(conn)
-        _tool("pg_dump", ops.backup, "--format=custom", "--no-owner", "--no-acl", f"--snapshot={snapshot}", f"--file={dump}")
+        _tool("pg_dump", ops.backup, "--format=custom", "--no-owner", "--no-acl", "--no-unlogged-table-data", f"--snapshot={snapshot}", f"--file={dump}")
         done = repo.take(f"{now:%Y%m%d-%H%M%S}", [("dump", dump)], required=["dump"], created=now.timestamp(), table_counts=counts)
     engine.dispose()
     return done

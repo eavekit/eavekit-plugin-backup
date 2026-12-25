@@ -62,6 +62,24 @@ def test_backup_drill_and_restore(ops, db):
         db.execute(text("DROP DATABASE backup_restored WITH (FORCE)"))
 
 
+def test_temporary_tables_come_back_empty(ops, db):
+    db.execute(text("CREATE UNLOGGED TABLE marks (tag text)"))
+    db.execute(text("INSERT INTO marks VALUES ('过期就该没了')"))
+    name = b.create(ops)["name"]
+    assert "marks" not in b.drill(ops)["table_counts"]
+    db.execute(text("DROP DATABASE IF EXISTS backup_restored"))
+    db.execute(text("CREATE DATABASE backup_restored"))
+    url = b.driver(PG).set(database="backup_restored")
+    try:
+        b.restore(ops, name, url.render_as_string(hide_password=False))
+        engine = create_engine(url)
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT count(*) FROM marks")) == 0
+        engine.dispose()
+    finally:
+        db.execute(text("DROP DATABASE backup_restored WITH (FORCE)"))
+
+
 def test_drill_notices_a_bad_backup(ops):
     b.create(ops)
     file = next(Path(ops.folder).glob("objects/*/*"))
