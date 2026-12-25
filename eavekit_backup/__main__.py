@@ -1,7 +1,9 @@
 """备份的命令：python -m eavekit_backup backup。都在服务器上定时跑，用单独的账号，不经过站点。"""
 
 import argparse
+import fcntl
 import os
+import time
 from pathlib import Path
 
 from sunlatch.snapshots import b64
@@ -9,7 +11,7 @@ from sunlatch.snapshots import b64
 from . import offsite
 from . import snapshots as b
 from .config import Offsite, Ops, load
-from .notes import note
+from .notes import due, leave, note
 
 
 def add(jobs) -> None:
@@ -18,6 +20,7 @@ def add(jobs) -> None:
         ("new-backup-key", new_key, "生成配置里的 backup_key"),
         ("backup", backup, "备份一次，并清理太旧的备份"),
         ("backup-check", check, "把最新的备份恢复到临时库，核对条数"),
+        ("backups", show, "列出有哪些备份"),
         ("check-backup", look, "看一份备份全不全，不碰数据库"),
         ("restore", restore, "恢复到一个空库"),
         ("send-backups", send, "把备份传一份到别处"),
@@ -27,6 +30,7 @@ def add(jobs) -> None:
         one.set_defaults(run=run)
         if run is backup:
             one.add_argument("--before", default="", metavar="版本", help="升级前用：这份单独留住，退回这个版本时用它")
+            one.add_argument("--if-asked", default="", metavar="文件", help="站点上点了“现在备一次”才备，文件是站点的 backup_ask")
         if run in (look, restore):
             one.add_argument("name", nargs="?", default="", help="哪一份，比如 20261225-042000；不写就用最新的")
             one.add_argument("--before", default="", metavar="版本", help="用从这个版本升级之前留的那份")
@@ -37,13 +41,14 @@ def add(jobs) -> None:
 
 
 def noted(folder: str, job: str, work) -> None:
-    """不管成没成都记一笔，站点看到没成会提醒。"""
+    """不管成没成都记一笔，站点看到没成会提醒。start 是开始的时间：跑到一半时点的“现在备一次”不算做过。"""
+    start = time.time()
     try:
-        said = work()
+        said, more = work()
     except (Exception, SystemExit) as e:
-        note(folder, job, False, str(e) or type(e).__name__)
+        note(folder, job, False, str(e) or type(e).__name__, start=start)
         raise
-    note(folder, job, True, said)
+    note(folder, job, True, said, start=start, **more)
     print(said)
 
 
@@ -58,28 +63,55 @@ def backup(args) -> None:
         done = b.create(ops)
         if args.before:
             b.keep_before(ops, args.before, done["name"])
-        return f"{done['name']}，{done['files'][0]['size'] / 1024:.0f} KB，清理了 {b.library(ops).prune(b.KEEP)['removed']} 份旧的"
+        gone = b.library(ops).prune(b.KEEP)["removed"]
+        leave(ops.status, "list", b.listed(ops))
+        return f"{done['name']}，{done['files'][0]['size'] / 1024:.0f} KB，清理了 {gone} 份旧的", {}
 
-    noted(ops.status, "backup", work)
+    if not args.if_asked:
+        with b.locked(ops):
+            noted(ops.status, "backup", work)
+        return
+    if not ops.status:
+        raise SystemExit("配置里没写 status，不知道点过的备过没有")
+    if due(args.if_asked, ops.status):
+        try:
+            with b.locked(ops, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                if due(args.if_asked, ops.status):  # 刚才那一下别的可能备过了
+                    noted(ops.status, "backup", work)
+        except BlockingIOError:  # 别的正在跑，下一分钟再来，不排队
+            pass
 
 
 def check(args) -> None:
     ops = load(Ops, args.ops)
 
     def work():
-        broken = b.library(ops).verify_cipher()["bad"]
-        got = b.drill(ops)
+        with b.locked(ops, fcntl.LOCK_SH):
+            broken = b.library(ops).verify_cipher()["bad"]
+            got = b.drill(ops)
         if broken:
             raise SystemExit(f"最新的 {got['name']} 能恢复，但旧备份里有 {len(broken)} 个文件坏了：{'、'.join(broken[:5])}")
-        return f"{got['name']} 能恢复，{len(got['table_counts'])} 张表条数一致"
+        return f"{got['name']} 能恢复，{len(got['table_counts'])} 张表条数一致", {"name": got["name"]}
 
     noted(ops.status, "backup-check", work)
 
 
+def note_of(x: dict) -> str:
+    return (f"  从版本 {x['before']} 升级之前留的" if x["before"] else "") + (f"  {x['bad']}" if x["bad"] else "")
+
+
+def show(args) -> None:
+    ops = load(Ops, args.ops)
+    with b.locked(ops, fcntl.LOCK_SH):
+        items = b.listed(ops)
+    print("\n".join(f"{x['name']}  {x['size'] / 1024:.0f} KB{note_of(x)}" for x in items) or "还没有备份")
+
+
 def look(args) -> None:
     ops = load(Ops, args.ops)
-    name = b.pick(ops, args.name, args.before)
-    b.intact(ops, name)
+    with b.locked(ops, fcntl.LOCK_SH):
+        name = b.pick(ops, args.name, args.before)
+        b.intact(ops, name)
     print(f"备份 {name} 完好")
 
 
@@ -88,7 +120,8 @@ def restore(args) -> None:
     if not ops.owner:
         raise SystemExit("配置里没写 owner，不知道恢复到哪")
     url = b.driver(ops.owner).set(database=args.to).render_as_string(hide_password=False) if args.to else ops.owner
-    got = b.restore(ops, b.pick(ops, args.name, args.before), url)
+    with b.locked(ops, fcntl.LOCK_SH):
+        got = b.restore(ops, b.pick(ops, args.name, args.before), url)
     print(f"已恢复到 {got['name']} 的数据")
 
 
@@ -102,7 +135,8 @@ def send(args) -> None:
 
     def work():
         done = offsite.send(Path(config.folder), bucket)
-        return f"传了 {done['sent']} 个文件，删了 {done['removed']} 个旧的，一共 {done['total']} 个"
+        leave(config.status, "sent", done["names"])
+        return f"传了 {done['sent']} 个文件，删了 {done['removed']} 个旧的，一共 {done['total']} 个", {}
 
     noted(config.status, "send-backups", work)
 

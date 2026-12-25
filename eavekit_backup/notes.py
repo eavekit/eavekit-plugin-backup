@@ -1,27 +1,102 @@
 """备份跑完记的那一笔。"""
 import json
+import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
+from eavekit import Refuse
+
 HOUR, DAY = 3600, 86_400
+GAP = 600  # 刚备过的，隔十分钟才能再点
 # 备份、演练、异地备份各自跑完后，在共用的文件夹里记一笔。太久没记，说明定时任务没跑
 NOTES = {"backup": ("备份", 26 * HOUR), "backup-check": ("恢复演练", 33 * DAY), "send-backups": ("异地备份", 26 * HOUR)}
 
 
-def note(folder: str, job: str, ok: bool, text: str = "") -> None:
-    """跑完记一笔，站点靠它知道备份好不好。"""
+def leave(folder: str, name: str, what) -> None:
+    """在共用的文件夹里放一份给站点看的。先写新文件再换名，读的人不会读到一半。"""
     if folder:
-        file = Path(folder) / f"{job}.json"
-        temp = file.with_suffix(".part")
-        temp.write_text(json.dumps({"at": int(time.time()), "ok": ok, "text": text[:300]}, ensure_ascii=False), "utf-8")
-        temp.chmod(0o644)
-        temp.replace(file)
+        handle, temp = tempfile.mkstemp(".part", dir=folder)
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump(what, out, ensure_ascii=False)
+        os.chmod(temp, 0o644)
+        os.replace(temp, Path(folder) / f"{name}.json")
+
+
+def note(folder: str, job: str, ok: bool, text: str = "", **more) -> None:
+    """跑完记一笔，站点靠它知道备份好不好。"""
+    leave(folder, job, {"at": int(time.time()), "ok": ok, "text": text[:300], **more})
+
+
+def asked(file: str | Path, folder: str | Path) -> float | None:
+    """站点上点了“现在备一次”还没跑：点的时间。只看文件的时间，不读里面写了什么；比现在还晚的是乱写的，不认。"""
+    if not file:
+        return None
+    try:
+        when = os.lstat(file).st_mtime
+    except OSError:
+        return None
+    last = read(folder, "backup") or {"at": 0}
+    return when if last.get("start", last["at"]) < when <= time.time() else None
+
+
+def due(file: str | Path, folder: str | Path) -> bool:
+    """点了，而且该跑了。间隔由命令自己守：站点被人拿下，一直改那个文件，也只能十分钟备一次。"""
+    return bool(asked(file, folder)) and not fresh(folder)
+
+
+def fresh(folder: str | Path) -> bool:
+    """十分钟内刚备成过。"""
+    last = read(folder, "backup")
+    return bool(last and last["ok"] and last["at"] > time.time() - GAP)
+
+
+def read(folder: str | Path, name: str):
+    try:
+        return json.loads((Path(folder) / f"{name}.json").read_text("utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
 
 
 class Notes:
-    def __init__(self, folder: Path):
-        self.folder, self.started = folder, time.time()
+    def __init__(self, folder: Path, ask=lambda: ""):
+        """ask() 给出“现在备一次”写在哪个文件，空着就是没开。"""
+        self.folder, self.started, self.ask = folder, time.time(), ask
+
+    def items(self) -> list[dict]:
+        """有哪些备份，新的在前。名单是备份的命令写下的，站点打不开备份。"""
+        tried, sent = read(self.folder, "backup-check") or {}, read(self.folder, "sent")
+        return [{**x, "checked": bool(tried.get("ok")) and tried.get("name") == x["name"], "sent": None if sent is None else x["name"] in sent}
+                for x in reversed(read(self.folder, "list") or [])]
+
+    def asked(self) -> float | None:
+        return asked(self.ask(), self.folder)
+
+    def please(self) -> float:
+        """现在备一次。站点自己不能备份，只留个记号，由服务器上的定时任务来跑。"""
+        if not (file := self.ask()):
+            raise Refuse("没有开“现在备一次”，先填 backup_ask", 422)
+        if self.asked() or fresh(self.folder):
+            raise Refuse("刚备过，或者正等着跑", 409)
+        try:
+            Path(file).touch()
+        except OSError:
+            raise Refuse(f"写不了 {file}", 503) from None
+        return Path(file).stat().st_mtime
+
+    def last(self) -> list[dict]:
+        """每件事最近一次跑得怎样，给人看。没跑过的 at 是空的，late 是太久没跑。"""
+        out = []
+        for job, (name, _) in NOTES.items():
+            got = read(self.folder, job) or {}
+            out.append({"job": job, "name": name, "at": got["at"] * 1000 if got else None, "ok": got.get("ok"), "text": got.get("text", "")})
+        late = self.check()
+        return [{**x, "late": x["ok"] is not False and f"backup {x['job']}" in late} for x in out]
+
+    def disk(self) -> dict[str, int]:
+        use = shutil.disk_usage(self.folder)
+        return {"free": use.free, "total": use.total}
 
     def check(self) -> dict[str, str]:
         out, now = {}, time.time()
@@ -38,7 +113,9 @@ class Notes:
                 out[f"backup {job}"] = f"{name}没成功：{got['text']}"
             elif got["at"] < now - longest:
                 out[f"backup {job}"] = f"{name}太久没跑了，看看服务器上的定时任务"
-        disk = shutil.disk_usage(self.folder)
-        if disk.free < disk.total * 0.1:
-            out["backup disk"] = f"服务器硬盘快满了，还剩 {disk.free / 1e9:.1f} GB"
+        if (when := self.asked()) and when < now - 2 * GAP:  # 刚备过时点的，要先等够间隔
+            out["backup asked"] = "点了“现在备一次”，一直没跑，看看服务器上的定时任务"
+        disk = self.disk()
+        if disk["free"] < disk["total"] * 0.1:
+            out["backup disk"] = f"服务器硬盘快满了，还剩 {disk['free'] / 1e9:.1f} GB"
         return out

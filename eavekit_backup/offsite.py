@@ -5,9 +5,11 @@
 import base64
 import hashlib
 import hmac
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -15,6 +17,8 @@ from urllib.parse import quote, urlencode, urlsplit
 from sunlatch.snapshots import Repo
 
 INDEX = "objects.idx"
+AT_ONCE = 4  # 几个一起传，每个最大 4 MB
+WAITS = (1, 5, 20)  # 传到一半本机在清理，隔几秒重来
 FEW = 6  # 刚用上的头几天，一天里换掉一两份就过半了，不算出事
 
 
@@ -70,30 +74,62 @@ class Bucket:
         self._call("DELETE", self.prefix + name)
 
 
+def _together(job, names: list[str]) -> list:
+    """几个一起传。有一个出错，还没开始的就不传了。"""
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        going = [pool.submit(job, name) for name in names]
+        try:
+            return [one.result() for one in going]
+        except BaseException:
+            pool.shutdown(cancel_futures=True)
+            raise
+
+
+class Changed(RuntimeError):
+    """文件和索引对不上：正好在清理，或者真的坏了。"""
+
+
 def send(folder: Path, bucket: Bucket) -> dict:
+    """传一份到别处。这个账号只能读备份，锁不住本机，碰上清理就照新的索引重来，几次都对不上才算坏了。"""
+    for wait in WAITS:
+        try:
+            return _send(folder, bucket)
+        except Changed:
+            time.sleep(wait)
+    return _send(folder, bucket)
+
+
+def _send(folder: Path, bucket: Bucket) -> dict:
     """只传那边没有的。先传数据块，再传清单，最后传索引，中途断了那边也不会有读不出来的备份。"""
-    here = {}
-    for line in (folder / INDEX).read_text("utf-8").splitlines() if (folder / INDEX).exists() else ():
+    here, index = {}, (folder / INDEX).read_bytes() if (folder / INDEX).exists() else b""
+    index = index[: index.rfind(b"\n") + 1]  # 本机可能正在往后面添，没写完的一行不要
+    for line in index.decode().splitlines():
         name, size, digest = line.split()
         here[name] = (int(size), digest)
     if not any(name.startswith("snapshots/") for name in here):
         raise RuntimeError("本机还没有备份")
-    there, sent = bucket.list(), 0
-    for name, (size, digest) in sorted(here.items()):  # objects 排在 snapshots 前面
-        if there.get(name) == size:
-            continue
-        content = (folder / name).read_bytes() if (folder / name).exists() else b""
-        if hashlib.sha256(content).hexdigest() != digest:
-            raise RuntimeError(f"本机的备份文件 {name} 坏了，没有往外传")
+    there = bucket.list()
+
+    def one(name: str) -> None:
+        try:
+            content = (folder / name).read_bytes()
+        except FileNotFoundError:
+            content = b""
+        if hashlib.sha256(content).hexdigest() != here[name][1]:
+            raise Changed(f"本机的备份文件 {name} 坏了，没有往外传")
         bucket.put(name, content)
-        sent += 1
-    bucket.put(INDEX, (folder / INDEX).read_bytes())
+
+    new = sorted(name for name, (size, _) in here.items() if there.get(name) != size)
+    for first in (True, False):  # 数据块全到了才传清单
+        _together(one, [name for name in new if name.startswith("objects/") == first])
+    bucket.put(INDEX, index)  # 就传开头读到的那份，后来添的还没传
     old = sorted(there.keys() - here.keys() - {INDEX}, reverse=True)  # 先删清单再删数据块
     if len(old) > FEW and len(old) * 2 > len(there):  # 本机的备份多半出事了，不能跟着删
         raise RuntimeError(f"异地有 {len(old)} 个文件本机没有，超过一半，没有删。先看看本机的备份是不是丢了")
     for name in old:
         bucket.remove(name)
-    return {"sent": sent, "removed": len(old), "total": len(here)}
+    return {"sent": len(new), "removed": len(old), "total": len(here),
+            "names": sorted(name.removeprefix("snapshots/").removesuffix(".snap") for name in here if name.startswith("snapshots/"))}
 
 
 def fetch(bucket: Bucket, folder: Path) -> int:
@@ -101,12 +137,16 @@ def fetch(bucket: Bucket, folder: Path) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     if any(folder.iterdir()):
         raise RuntimeError("要放进一个空文件夹")
-    for name in bucket.list():
-        file = (folder / name).resolve()
-        if not file.is_relative_to(folder.resolve()):
+    root = folder.resolve()
+
+    def one(name: str) -> None:
+        file = (root / name).resolve()
+        if not file.is_relative_to(root):
             raise RuntimeError(f"文件名不对：{name}")
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(bucket.get(name))
+
+    _together(one, list(bucket.list()))
     repo = Repo(folder, None)
     if bad := repo.verify_cipher()["bad"]:
         raise RuntimeError(f"取回来的有 {len(bad)} 个文件不对：{'、'.join(bad[:5])}")

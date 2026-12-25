@@ -1,9 +1,11 @@
 """真的备份再恢复。要 PostgreSQL 和 pg_dump，EAVEKIT_TEST_DB 指到空库才跑。"""
 
+import fcntl
 import json
 import os
 import shutil
 import sys
+import time
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +18,7 @@ from sunlatch.snapshots import b64
 from eavekit_backup import __main__ as commands
 from eavekit_backup import snapshots as b
 from eavekit_backup.config import Ops
+from eavekit_backup.notes import Notes
 
 PG = os.environ.get("EAVEKIT_TEST_DB")
 pytestmark = pytest.mark.skipif(not PG or not shutil.which("pg_dump"), reason="要有 PostgreSQL 和 pg_dump")
@@ -99,18 +102,60 @@ def test_backup_before_an_upgrade_stays(ops):
             b.pick(ops, **wrong)
 
 
+def test_list_says_which_are_kept_and_which_are_broken(ops):
+    assert b.listed(ops) == []
+    b.keep_before(ops, "1", b.create(ops, datetime(2026, 12, 1))["name"])
+    b.create(ops, datetime(2026, 12, 2))
+    (Path(ops.folder) / "snapshots/20261202-000000.snap").write_bytes(b"x")
+    old, bad = b.listed(ops)
+    assert old["name"] == "20261201-000000" and old["size"] > 0 and old["before"] == "1" and old["at"] and "读不出来" in bad["bad"]
+
+
 def test_commands(ops, monkeypatch, capsys, tmp_path):
     (tmp_path / "status").mkdir()
     file = tmp_path / "ops.toml"
     file.write_text(f'backup = "{PG}"\nbackup_key = "{ops.backup_key}"\nfolder = "{ops.folder}"\nstatus = "{tmp_path}/status"\n', "utf-8")
-    for job, *more in (["backup", "--before", "1"], ["backup-check"], ["check-backup", "--before", "1"]):
+    for job, *more in (["backup", "--before", "1"], ["backup-check"], ["check-backup", "--before", "1"], ["backups"]):
         monkeypatch.setattr(sys, "argv", ["eavekit-backup", "--ops", str(file), job, *more])
         commands.main()
-        if job == "check-backup":
+        if job in ("check-backup", "backups"):
             continue
         assert json.loads((tmp_path / f"status/{job}.json").read_text("utf-8"))["ok"]
     said = capsys.readouterr().out
-    assert "2 张表条数一致" in said and "完好" in said
+    notes = Notes(tmp_path / "status", lambda: str(tmp_path / "asked"))
+    (one,) = notes.items()
+    assert one["before"] == "1" and one["checked"] and one["sent"] is None and one["size"] > 0 and str(ops.backup_key) not in (tmp_path / "status/list.json").read_text("utf-8")
+    monkeypatch.setattr(sys, "argv", ["eavekit-backup", "--ops", str(file), "backup", "--if-asked", str(tmp_path / "asked")])
+    commands.main()  # 没人点
+    assert capsys.readouterr().out == ""
+    (tmp_path / "asked").touch()
+    commands.main()  # 刚备过，先等着
+    assert capsys.readouterr().out == ""
+    last = json.loads((tmp_path / "status/backup.json").read_text("utf-8"))
+    (tmp_path / "status/backup.json").write_text(json.dumps({**last, "at": last["at"] - 700, "start": last["start"] - 700}), "utf-8")
+    time.sleep(1.1)  # 名字精确到秒
+    with b.locked(ops, fcntl.LOCK_SH):
+        commands.main()  # 正在演练，不排队
+    assert capsys.readouterr().out == ""
+    commands.main()
+    assert "KB" in capsys.readouterr().out and [x["before"] for x in notes.items()] == ["", "1"]  # 升级前那份还在
+    assert "2 张表条数一致" in said and "完好" in said and "从版本 1 升级之前留的" in said
+
+
+def test_nothing_is_cleaned_while_reading(ops):
+    """演练和恢复彼此不用等，备份和清理要等它们。"""
+    with b.locked(ops, fcntl.LOCK_SH), b.locked(ops, fcntl.LOCK_SH), pytest.raises(BlockingIOError), b.locked(ops, fcntl.LOCK_EX | fcntl.LOCK_NB):
+        pass
+    with b.locked(ops, fcntl.LOCK_EX | fcntl.LOCK_NB):
+        pass
+
+
+def test_asking_needs_somewhere_to_note(ops, monkeypatch, tmp_path):
+    """没写 status 就不知道备过没有，会每分钟备一次，所以不让跑。"""
+    (tmp_path / "ops.toml").write_text(f'backup = "{PG}"\nbackup_key = "{ops.backup_key}"\nfolder = "{ops.folder}"\n', "utf-8")
+    monkeypatch.setattr(sys, "argv", ["eavekit-backup", "--ops", str(tmp_path / "ops.toml"), "backup", "--if-asked", str(tmp_path / "asked")])
+    with pytest.raises(SystemExit, match="status"):
+        commands.main()
 
 
 def test_restore_with_newer_tools(tmp_path):

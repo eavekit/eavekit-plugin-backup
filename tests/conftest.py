@@ -4,7 +4,8 @@ import os
 
 import pytest
 from eavekit import Host, Kit
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
@@ -16,6 +17,9 @@ PG = os.environ.get("EAVEKIT_TEST_DB")
 
 class Me:
     id = 1
+
+    def __init__(self, perms=()):
+        self.perms = set(perms)
 
 
 class Site(Host):
@@ -51,12 +55,12 @@ class Site(Host):
                 raise HTTPException(401)
             if set(perms) - set(x_can.split()):
                 raise HTTPException(403)
-            return Me()
+            return Me(x_can.split())
 
         return Depends(who)
 
     def can(self, user, perm):
-        return True
+        return perm in user.perms
 
     def data_dir(self, plugin):
         (self.folder / plugin).mkdir(exist_ok=True)
@@ -80,3 +84,10 @@ def kit(site):
     it.start()
     yield it
     it.stop()
+
+
+@pytest.fixture
+def client(kit):
+    app = FastAPI()
+    app.include_router(kit.router())
+    return TestClient(app, headers={"x-can": "backup:read"})

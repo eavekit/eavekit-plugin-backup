@@ -2,7 +2,8 @@
 
 import time
 
-from eavekit import Plugin
+from eavekit import Permission, Plugin, Setting
+from fastapi import APIRouter
 
 from .notes import Notes
 
@@ -11,15 +12,36 @@ class Backup(Plugin):
     name = "backup"
     title = "备份"
     protocol = "0.1"
-    version = "0.1.0"
+    version = "0.2.0"
     needs = ("storage",)
+    permissions = (Permission("backup:read", "看备份跑得怎样", "备份"), Permission("backup:run", "现在备一次", "备份"))
+    settings = (Setting("backup_ask", "“现在备一次”写在哪", "", "站点能写的一个文件，空着就不开"),)
     slots = {"monitor.checks": "troubles"}
 
     def setup(self, kit):
-        self.kit, self.notes = kit, Notes(kit.host.data_dir("backup"))
+        self.kit, self.notes = kit, Notes(kit.host.data_dir("backup"), lambda: kit.host.setting("backup_ask"))
 
     def start(self):
         self.notes.started = time.time()  # 从现在起算多久没备份，停用的那段不算
 
     def troubles(self, db):
         return self.notes.check()
+
+    def routers(self):
+        api = APIRouter()
+
+        @api.get("/admin/backups")
+        def last(me=self.kit.host.user("backup:read")):
+            """备份、演练、异地备份最近一次怎样，有哪些备份，硬盘还剩多少"""
+            when = self.notes.asked()
+            return {"jobs": self.notes.last(), "disk": self.notes.disk(), "items": self.notes.items(), "asked": when and int(when * 1000), "can_ask": bool(self.notes.ask())}
+
+        @api.post("/admin/backups/now")
+        def now(db=self.kit.host.db(), me=self.kit.host.user("backup:run")):
+            """现在备一次。只留个记号，服务器上的定时任务看到就跑"""
+            when = self.notes.please()
+            self.kit.host.audit(db, me, "backup.ask")
+            db.commit()
+            return {"asked": int(when * 1000)}
+
+        return [api]

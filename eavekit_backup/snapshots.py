@@ -1,9 +1,11 @@
 """备份、恢复和演练。加密、去重和清理用 SunLatch 的快照库，没有恢复过的备份不算数。"""
+import fcntl
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -49,6 +51,24 @@ def library(ops) -> Repo:
     return Repo(folder, parse_key(ops.backup_key))
 
 
+@contextmanager
+def locked(ops, how: int = fcntl.LOCK_EX):
+    """备份和清理一次只跑一个，不然一个会删掉另一个刚写的数据块。只读不写的用 LOCK_SH，彼此不用等。"""
+    library(ops)
+    try:
+        file = os.open(Path(ops.folder) / ".lock", os.O_RDONLY | os.O_CREAT, 0o600)
+    except OSError:
+        if how != fcntl.LOCK_SH:
+            raise
+        yield  # 从只读的文件夹里恢复，建不了锁
+        return
+    try:
+        fcntl.flock(file, how)
+        yield
+    finally:
+        os.close(file)
+
+
 def newest(repo: Repo) -> str:
     names = repo.snapshots()
     if not names:
@@ -81,6 +101,20 @@ def pick(ops, name: str = "", version: str = "") -> str:
     if name and name not in names:
         raise RuntimeError(f"没有 {name} 这份备份，有的是：{'、'.join(names[-10:])}")
     return name or newest(library(ops))
+
+
+def listed(ops) -> list[dict]:
+    """有哪些备份，旧的在前。读不出来的也列着，写明原因。"""
+    repo, kept, out = library(ops), {name: version for version, name in before(ops).items()}, []
+    for name in repo.snapshots():
+        one = {"name": name, "at": None, "size": 0, "before": kept.get(name, ""), "bad": ""}
+        try:
+            head = repo.load_snapshot(name)
+            one |= {"at": int(head["created"] * 1000) if "created" in head else None, "size": sum(f["size"] for f in head["files"])}
+        except Exception as e:  # 一份坏了不影响看别的
+            one["bad"] = f"读不出来（{type(e).__name__}），文件坏了，或者不是这把 backup_key"
+        out.append(one)
+    return out
 
 
 def intact(ops, name: str) -> None:

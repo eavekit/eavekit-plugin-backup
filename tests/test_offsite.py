@@ -2,7 +2,13 @@
 import pytest
 from sunlatch.snapshots import Repo
 
+from eavekit_backup import offsite
 from eavekit_backup.offsite import INDEX, fetch, send
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(offsite, "WAITS", (0, 0))
 
 
 class FakeBucket:
@@ -48,6 +54,21 @@ def test_send_then_fetch(repo, tmp_path):
         fetch(bucket, tmp_path / "back")
 
 
+def test_list_waits_for_all_the_data(repo):
+    """有一块没传上去，清单和索引都不能传，那边不会有读不出来的备份。"""
+
+    class Weak(FakeBucket):
+        def put(self, name, content):
+            if name.startswith("objects/") and len(self.order) == 1:
+                raise RuntimeError("对象存储回了 500")
+            super().put(name, content)
+
+    bucket = Weak()
+    with pytest.raises(RuntimeError, match="500"):
+        send(repo.root, bucket)
+    assert bucket.order and all(name.startswith("objects/") for name in bucket.order)
+
+
 def test_old_ones_go_too(repo):
     bucket = FakeBucket()
     send(repo.root, bucket)
@@ -77,6 +98,31 @@ def test_lost_local_backups_do_not_wipe_the_copy(repo, tmp_path):
     with pytest.raises(RuntimeError, match="没有删"):
         send(fresh.root, bucket)
     assert "snapshots/20260101-040000.snap" in bucket.files
+
+
+@pytest.mark.parametrize("clean", [False, True])
+def test_a_backup_in_the_middle(repo, tmp_path, clean):
+    """传到一半本机又备了一次，还清理了：传上去的那份索引和文件要对得上。"""
+
+    class Busy(FakeBucket):
+        def list(self):
+            there = super().list()
+            if not self.files:
+                add(repo, tmp_path, 7)
+                if clean:
+                    repo.prune({"daily": 1, "weekly": 0, "monthly": 0})
+            return there
+
+    bucket = Busy()
+    send(repo.root, bucket)
+    assert fetch(bucket, tmp_path / "back") == (1 if clean else 3)
+
+
+def test_index_still_being_written(repo, tmp_path):
+    with (repo.root / INDEX).open("a") as file:
+        file.write("objects/ab/abc 12")
+    bucket = FakeBucket()
+    assert send(repo.root, bucket)["total"] == 6 and fetch(bucket, tmp_path / "back") == 3
 
 
 def test_broken_file_is_not_sent(repo):

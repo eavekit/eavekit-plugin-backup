@@ -1,6 +1,7 @@
 """备份跑没跑好，站点看得出来；命令和配置文件。"""
 
 import json
+import os
 import sys
 import time
 
@@ -8,7 +9,7 @@ import pytest
 
 from eavekit_backup import __main__ as commands
 from eavekit_backup.config import Offsite, Ops, load
-from eavekit_backup.notes import NOTES, note
+from eavekit_backup.notes import NOTES, due, leave, note
 
 
 @pytest.fixture
@@ -46,6 +47,75 @@ def test_never_ran(found, kit):
     kit.stop()
     kit.start()
     assert found() == {}  # 重新打开，从现在起算
+
+
+def test_page_shows_the_last_run(client, site, kit):
+    jobs = lambda: {x.pop("job"): x for x in client.get("/admin/backups").json()["jobs"]}
+    assert jobs()["backup"] == {"name": "备份", "at": None, "ok": None, "text": "", "late": False}
+    note(site.data_dir("backup"), "backup", True, "20261225-042000，12 KB")
+    note(site.data_dir("backup"), "send-backups", False, "连不上对象存储")
+    kit.plugins[0].notes.started -= 40 * 86_400
+    got = jobs()
+    assert got["backup"]["ok"] and "12 KB" in got["backup"]["text"] and abs(got["backup"]["at"] / 1000 - time.time()) < 60
+    assert got["send-backups"]["ok"] is False and not got["send-backups"]["late"] and got["backup-check"]["late"]
+    assert client.get("/admin/backups").json()["disk"]["total"] > 0
+
+
+@pytest.mark.parametrize("can,status", [(None, 401), ("", 403), ("backup:read", 200)])
+def test_who_may(client, can, status):
+    del client.headers["x-can"]
+    assert client.get("/admin/backups", headers={} if can is None else {"x-can": can}).status_code == status
+
+
+def test_back_up_now(client, site, kit, found, tmp_path):
+    folder, ask = site.data_dir("backup"), tmp_path / "ask"
+    please = lambda can="backup:run": client.post("/admin/backups/now", headers={"x-can": can}).status_code
+    page = lambda: client.get("/admin/backups").json()
+    assert please() == 422 and not page()["can_ask"] and please("backup:read") == 403
+    site.stored["backup_ask"] = str(tmp_path / "none/ask")
+    assert please() == 503
+    site.stored["backup_ask"] = str(ask)
+    note(folder, "backup", True)
+    assert please() == 409  # 刚备过
+    note(folder, "backup", False, "没成")
+    data = json.loads((folder / "backup.json").read_text("utf-8"))
+    (folder / "backup.json").write_text(json.dumps({**data, "at": data["at"] - 60}), "utf-8")
+    assert please() == 200 and page()["asked"] and page()["can_ask"] and please() == 409  # 上次没成，马上能再来；等着的时候不能再点
+    assert set(found()) == {"backup"}
+    os.utime(ask, (time.time() - 1300,) * 2)
+    (folder / "backup.json").write_text(json.dumps({**data, "at": time.time() - 9000, "ok": True}), "utf-8")
+    assert "一直没跑" in found()["asked"]
+    note(folder, "backup", True)
+    assert page()["asked"] is None and found() == {}
+
+
+def test_the_command_keeps_its_own_pace(client, site, tmp_path):
+    """记号的时间是站点写的，不能信：写到以后的不认，刚备成过就先等着。"""
+    folder, ask, now = site.data_dir("backup"), tmp_path / "ask", time.time()
+    site.stored["backup_ask"] = str(ask)
+    ask.touch()
+    assert due(ask, folder)
+    os.utime(ask, (now + 9000,) * 2)
+    assert not due(ask, folder) and client.get("/admin/backups").json()["asked"] is None
+    assert client.post("/admin/backups/now", headers={"x-can": "backup:run"}).status_code == 200 and due(ask, folder)
+    os.utime(ask, (now - 5,) * 2)
+    note(folder, "backup", True, start=now - 9)  # 跑到一半时点的，那份里没有刚改的
+    assert client.get("/admin/backups").json()["asked"] and not due(ask, folder)
+    last = json.loads((folder / "backup.json").read_text("utf-8"))
+    os.utime(ask, (now - 705,) * 2)
+    (folder / "backup.json").write_text(json.dumps({**last, "at": now - 700, "start": now - 709}), "utf-8")
+    assert due(ask, folder)
+    (folder / "backup.json").write_text(json.dumps({**last, "at": now - 700, "start": now - 701}), "utf-8")
+    assert not due(ask, folder)
+
+
+def test_list_and_offsite(client, site):
+    folder = site.data_dir("backup")
+    assert client.get("/admin/backups").json()["items"] == []
+    leave(folder, "list", [{"name": n, "at": 1, "size": 2, "before": "", "bad": ""} for n in ("a", "b")])
+    leave(folder, "sent", ["a"])
+    note(folder, "backup-check", True, "", name="b")
+    assert [(x["name"], x["checked"], x["sent"]) for x in client.get("/admin/backups").json()["items"]] == [("b", True, False), ("a", False, True)]
 
 
 def test_disk_almost_full(kit, monkeypatch):
