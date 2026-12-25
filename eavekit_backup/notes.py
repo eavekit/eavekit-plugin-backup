@@ -9,6 +9,7 @@ from pathlib import Path
 from eavekit import Refuse
 
 HOUR, DAY = 3600, 86_400
+RETRY = 180  # 没备成的，隔三分钟再试
 GAP = 600  # 刚备过的，隔十分钟才能再点
 # 备份、演练、异地备份各自跑完后，在共用的文件夹里记一笔。太久没记，说明定时任务没跑
 NOTES = {"backup": ("备份", 26 * HOUR), "backup-check": ("恢复演练", 33 * DAY), "send-backups": ("异地备份", 26 * HOUR)}
@@ -42,8 +43,9 @@ def asked(file: str | Path, folder: str | Path) -> float | None:
 
 
 def due(file: str | Path, folder: str | Path) -> bool:
-    """点了，而且该跑了。间隔由命令自己守：站点被人拿下，一直改那个文件，也只能十分钟备一次。"""
-    return bool(asked(file, folder)) and not fresh(folder)
+    """点了，而且该跑了。间隔由命令自己守：站点被人拿下，一直改那个文件，也只能十分钟备一次，备不成时三分钟试一次。"""
+    last = read(folder, "backup")
+    return bool(asked(file, folder)) and not fresh(folder) and not (last and last["at"] > time.time() - RETRY)
 
 
 def fresh(folder: str | Path) -> bool:

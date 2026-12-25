@@ -42,4 +42,4 @@ python -m eavekit_backup --offsite offsite.toml fetch-backups 空文件夹
 python -m eavekit_backup --ops ops.toml backup --if-asked /ask/backup
 ```
 
-它只看这个文件的时间，不读内容。离上次备成不到十分钟，先等着，到时间再跑。`ops.toml` 里的 `status` 一定要写。
+它只看这个文件的时间，不读内容。离上次备成不到十分钟，先等着，到时间再跑；没备成的三分钟后再试。`ops.toml` 里的 `status` 一定要写。

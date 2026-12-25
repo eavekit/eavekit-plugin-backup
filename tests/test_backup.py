@@ -107,6 +107,10 @@ def test_the_command_keeps_its_own_pace(client, site, tmp_path):
     assert due(ask, folder)
     (folder / "backup.json").write_text(json.dumps({**last, "at": now - 700, "start": now - 701}), "utf-8")
     assert not due(ask, folder)
+    ask.touch()
+    for ago in (170, 190):  # 一直备不成，也不会每分钟都试
+        (folder / "backup.json").write_text(json.dumps({**last, "ok": False, "at": now - ago, "start": now - ago}), "utf-8")
+        assert due(ask, folder) == (ago > 180)
 
 
 def test_list_and_offsite(client, site):
