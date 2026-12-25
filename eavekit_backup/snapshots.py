@@ -1,0 +1,139 @@
+"""备份、恢复和演练。加密、去重和清理用 SunLatch 的快照库，没有恢复过的备份不算数。"""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from sqlalchemy import create_engine, inspect, make_url, text
+from sunlatch.snapshots import Repo, parse_key
+
+KEEP = {"daily": 7, "weekly": 4, "monthly": 6}  # 每天、每周、每月各留最近几份
+
+
+def driver(url: str):
+    return make_url(url).set(drivername="postgresql+psycopg")
+
+
+def _tool(name: str, url: str, *args: str) -> None:
+    u = driver(url)
+    where = {"PGHOST": u.host or str(u.query.get("host", "")), "PGPORT": str(u.port or 5432), "PGDATABASE": u.database or ""}
+    env = {**os.environ, **where, "PGUSER": u.username or "", "PGPASSWORD": u.password or ""}
+    done = subprocess.run([name, *args], env=env, capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"{name} 没成功：{done.stderr.strip()[-500:]}")
+
+
+def _drop_new_settings(source: Path, target: Path) -> None:
+    """17 以上的工具在开头写一句 transaction_timeout，旧一些的数据库不认识。只去掉开头这一句，数据里有同样的字也不动。"""
+    with source.open("rb") as old, target.open("wb") as new:
+        for row in old:
+            if row == b"SET transaction_timeout = 0;\n":
+                break
+            new.write(row)
+            if row.startswith((b"CREATE ", b"COPY ")):
+                break
+        shutil.copyfileobj(old, new)
+
+
+def _counts(conn) -> dict[str, int]:
+    quote = conn.dialect.identifier_preparer.quote
+    return {t: conn.scalar(text(f"SELECT count(*) FROM {quote(t)}")) for t in sorted(inspect(conn).get_table_names())}
+
+
+def library(ops) -> Repo:
+    folder = Path(ops.folder)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return Repo(folder, parse_key(ops.backup_key))
+
+
+def newest(repo: Repo) -> str:
+    names = repo.snapshots()
+    if not names:
+        raise RuntimeError("还没有备份")
+    return names[-1]
+
+
+def before(ops) -> dict[str, str]:
+    """升级前留的备份：{升级前的版本号: 备份名}。"""
+    file = Path(ops.folder) / "before.json"
+    return json.loads(file.read_text("utf-8")) if file.exists() else {}
+
+
+def keep_before(ops, version: str, name: str) -> None:
+    """升级前的备份不跟着每天的清理删，只留最近三个版本的。"""
+    repo, all = library(ops), before(ops)
+    all.pop(version, None)
+    kept = dict([*all.items(), (version, name)][-3:])
+    repo.set_frozen(repo.frozen() - set(before(ops).values()) | set(kept.values()))
+    part = Path(ops.folder) / "before.part"
+    part.write_text(json.dumps(kept), "utf-8")
+    part.replace(part.with_name("before.json"))
+
+
+def pick(ops, name: str = "", version: str = "") -> str:
+    """要用哪一份：写了名字就是它，写了版本就是升级前留的那份，都没写就是最新的。"""
+    if version and not name and not (name := before(ops).get(version, "")):
+        raise RuntimeError(f"没有从版本 {version} 升级之前留的备份，要写明用哪一份")
+    names = library(ops).snapshots()
+    if name and name not in names:
+        raise RuntimeError(f"没有 {name} 这份备份，有的是：{'、'.join(names[-10:])}")
+    return name or newest(library(ops))
+
+
+def intact(ops, name: str) -> None:
+    """不碰数据库，只看这份备份解不解得开、全不全。"""
+    with tempfile.TemporaryDirectory() as temp:
+        if bad := library(ops).restore(name, Path(temp))["bad"]:
+            raise RuntimeError(f"备份 {name} 坏了：{'；'.join(bad)}")
+
+
+def create(ops, now: datetime | None = None) -> dict:
+    """在线备份，不用停服务。条数和数据取自同一份数据库快照，演练时要一条不差。"""
+    repo, now = library(ops), now or datetime.now(timezone(timedelta(hours=ops.hours)))
+    engine = create_engine(driver(ops.backup)).execution_options(isolation_level="REPEATABLE READ")
+    with tempfile.TemporaryDirectory() as temp, engine.begin() as conn:
+        snapshot, dump = conn.scalar(text("SELECT pg_export_snapshot()")), Path(temp) / "dump"
+        counts = _counts(conn)
+        _tool("pg_dump", ops.backup, "--format=custom", "--no-owner", "--no-acl", f"--snapshot={snapshot}", f"--file={dump}")
+        done = repo.take(f"{now:%Y%m%d-%H%M%S}", [("dump", dump)], required=["dump"], created=now.timestamp(), table_counts=counts)
+    engine.dispose()
+    return done
+
+
+def restore(ops, name: str, url: str) -> dict:
+    """恢复到一个空库里，返回备份时记下的信息。"""
+    with tempfile.TemporaryDirectory() as temp:
+        got = library(ops).restore(name, Path(temp))
+        if got["bad"]:
+            raise RuntimeError(f"备份 {name} 坏了：{'；'.join(got['bad'])}")
+        _tool("pg_restore", url, "--no-owner", "--no-acl", f"--file={temp}/all.sql", f"{temp}/dump")
+        _drop_new_settings(Path(temp) / "all.sql", Path(temp) / "sql")
+        _tool("psql", url, "--no-psqlrc", "--quiet", "--single-transaction", "--set=ON_ERROR_STOP=1", f"--file={temp}/sql")
+    return got["manifest"]
+
+
+def drill(ops) -> dict:
+    """把最新的备份恢复到临时库，逐表核对条数，再删掉临时库。"""
+    name, temp = newest(library(ops)), driver(ops.backup).set(database=ops.drill)
+    if ops.drill == driver(ops.backup).database:
+        raise RuntimeError("演练用的库不能是正在用的库")
+    admin = create_engine(driver(ops.backup), isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        drill = conn.dialect.identifier_preparer.quote(ops.drill)
+        conn.execute(text(f"DROP DATABASE IF EXISTS {drill}"))
+        conn.execute(text(f"CREATE DATABASE {drill} TEMPLATE template0"))
+        try:
+            head = restore(ops, name, temp.render_as_string(hide_password=False))
+            engine = create_engine(temp)
+            with engine.connect() as copy:
+                found = _counts(copy)
+            engine.dispose()
+        finally:
+            conn.execute(text(f"DROP DATABASE IF EXISTS {drill} WITH (FORCE)"))
+    admin.dispose()
+    if found != head["table_counts"]:
+        raise RuntimeError(f"恢复出来的条数对不上：备份时 {head['table_counts']}，恢复后 {found}")
+    return head

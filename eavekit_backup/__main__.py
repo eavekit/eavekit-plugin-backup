@@ -1,0 +1,124 @@
+"""备份的命令：python -m eavekit_backup backup。都在服务器上定时跑，用单独的账号，不经过站点。"""
+
+import argparse
+import os
+from pathlib import Path
+
+from sunlatch.snapshots import b64
+
+from . import offsite
+from . import snapshots as b
+from .config import Offsite, Ops, load
+from .notes import note
+
+
+def add(jobs) -> None:
+    """把命令加到一个 argparse 的子命令里，站点有自己的命令行时也能用。要有 --ops 和 --offsite 两个参数。"""
+    for name, run, text in (
+        ("new-backup-key", new_key, "生成配置里的 backup_key"),
+        ("backup", backup, "备份一次，并清理太旧的备份"),
+        ("backup-check", check, "把最新的备份恢复到临时库，核对条数"),
+        ("check-backup", look, "看一份备份全不全，不碰数据库"),
+        ("restore", restore, "恢复到一个空库"),
+        ("send-backups", send, "把备份传一份到别处"),
+        ("fetch-backups", fetch, "从别处把备份取回来"),
+    ):
+        one = jobs.add_parser(name, help=text)
+        one.set_defaults(run=run)
+        if run is backup:
+            one.add_argument("--before", default="", metavar="版本", help="升级前用：这份单独留住，退回这个版本时用它")
+        if run in (look, restore):
+            one.add_argument("name", nargs="?", default="", help="哪一份，比如 20261225-042000；不写就用最新的")
+            one.add_argument("--before", default="", metavar="版本", help="用从这个版本升级之前留的那份")
+        if run is restore:
+            one.add_argument("--to", default="", metavar="库名", help="恢复到哪个库，不写就是 owner 指的那个")
+        if run is fetch:
+            one.add_argument("to", type=Path, help="放到哪个空文件夹")
+
+
+def noted(folder: str, job: str, work) -> None:
+    """不管成没成都记一笔，站点看到没成会提醒。"""
+    try:
+        said = work()
+    except (Exception, SystemExit) as e:
+        note(folder, job, False, str(e) or type(e).__name__)
+        raise
+    note(folder, job, True, said)
+    print(said)
+
+
+def new_key(_) -> None:
+    print(b64(os.urandom(32)))
+
+
+def backup(args) -> None:
+    ops = load(Ops, args.ops)
+
+    def work():
+        done = b.create(ops)
+        if args.before:
+            b.keep_before(ops, args.before, done["name"])
+        return f"{done['name']}，{done['files'][0]['size'] / 1024:.0f} KB，清理了 {b.library(ops).prune(b.KEEP)['removed']} 份旧的"
+
+    noted(ops.status, "backup", work)
+
+
+def check(args) -> None:
+    ops = load(Ops, args.ops)
+
+    def work():
+        broken = b.library(ops).verify_cipher()["bad"]
+        got = b.drill(ops)
+        if broken:
+            raise SystemExit(f"最新的 {got['name']} 能恢复，但旧备份里有 {len(broken)} 个文件坏了：{'、'.join(broken[:5])}")
+        return f"{got['name']} 能恢复，{len(got['table_counts'])} 张表条数一致"
+
+    noted(ops.status, "backup-check", work)
+
+
+def look(args) -> None:
+    ops = load(Ops, args.ops)
+    name = b.pick(ops, args.name, args.before)
+    b.intact(ops, name)
+    print(f"备份 {name} 完好")
+
+
+def restore(args) -> None:
+    ops = load(Ops, args.ops)
+    if not ops.owner:
+        raise SystemExit("配置里没写 owner，不知道恢复到哪")
+    url = b.driver(ops.owner).set(database=args.to).render_as_string(hide_password=False) if args.to else ops.owner
+    got = b.restore(ops, b.pick(ops, args.name, args.before), url)
+    print(f"已恢复到 {got['name']} 的数据")
+
+
+def _bucket(args) -> tuple[Offsite, offsite.Bucket]:
+    c = load(Offsite, args.offsite)
+    return c, offsite.Bucket(c.address, c.region, c.key_id, c.key_secret, c.prefix)
+
+
+def send(args) -> None:
+    config, bucket = _bucket(args)
+
+    def work():
+        done = offsite.send(Path(config.folder), bucket)
+        return f"传了 {done['sent']} 个文件，删了 {done['removed']} 个旧的，一共 {done['total']} 个"
+
+    noted(config.status, "send-backups", work)
+
+
+def fetch(args) -> None:
+    print(f"取回来 {offsite.fetch(_bucket(args)[1], args.to)} 份备份，都核对过")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="eavekit-backup")
+    parser.add_argument("--ops", default="ops.toml", help="备份和恢复用的配置")
+    parser.add_argument("--offsite", default="offsite.toml", help="异地备份用的配置")
+    add(parser.add_subparsers(dest="job", required=True))
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()

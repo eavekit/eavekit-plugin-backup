@@ -4,13 +4,12 @@ import os
 
 import pytest
 from eavekit import Host, Kit
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.testclient import TestClient
+from fastapi import Depends, Header, HTTPException
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
-from eavekit_example import Example
+from eavekit_backup import Backup
 
 PG = os.environ.get("EAVEKIT_TEST_DB")
 
@@ -22,10 +21,12 @@ class Me:
 class Site(Host):
     """请求头 x-can 写着有哪些权限，不带就是没登录。"""
 
+    capabilities = frozenset({"storage"})
+
     def __init__(self, folder):
         # 只有一个连接：一个请求占了两个就会卡住，测试里马上能发现
         self.eng = create_engine(PG or f"sqlite:///{folder}/t.db", poolclass=QueuePool, pool_size=1, max_overflow=0, pool_timeout=3)
-        self.stored = {}
+        self.stored, self.folder = {}, folder
         if PG:
             with self.eng.begin() as c:
                 c.execute(text("DROP SCHEMA public CASCADE"))
@@ -57,6 +58,10 @@ class Site(Host):
     def can(self, user, perm):
         return True
 
+    def data_dir(self, plugin):
+        (self.folder / plugin).mkdir(exist_ok=True)
+        return self.folder / plugin
+
     def setting(self, key, default=None):
         return self.stored.get(key, default)
 
@@ -70,15 +75,8 @@ def site(tmp_path):
 
 @pytest.fixture
 def kit(site):
-    it = Kit(site, [Example()])
+    it = Kit(site, [Backup()])
     it.prepare()
     it.start()
     yield it
     it.stop()
-
-
-@pytest.fixture
-def client(kit):
-    app = FastAPI()
-    app.include_router(kit.router())
-    return TestClient(app, headers={"x-can": "example:edit"})
