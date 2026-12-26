@@ -13,13 +13,13 @@ class Backup(Plugin):
     title = "备份"
     tags = ("数据", "安全")
     protocol = "0.1"
-    version = "0.2.9"
+    version = "0.2.10"
     project = "eavekit/eavekit-plugin-backup"
     needs = ("storage",)
-    permissions = (Permission("backup:read", "看备份跑得怎样", "备份"), Permission("backup:run", "现在备一次", "备份"))
+    permissions = (Permission("backup:read", "查看备份状态", "备份"), Permission("backup:run", "立即备份", "备份"))
     settings = (
-        Setting("backup_ask", "“现在备一次”写在哪", "", "站点能写的一个文件，空着就不开", careful=True),
-        Setting("backup_away", "没有异地备份时提醒", True, "硬盘坏了，本机的备份会和数据一起没。另有办法存到别处的，可以关掉"),
+        Setting("backup_ask", "“立即备份”的请求文件", "", "站点有写入权限的文件；留空则不启用", careful=True),
+        Setting("backup_away", "未配置异地备份时提醒", True, "硬盘损坏时，本机备份会与数据一同丢失。已用其他方式异地保存的，可以关闭"),
     )
     slots = {"monitor.checks": "troubles"}
 

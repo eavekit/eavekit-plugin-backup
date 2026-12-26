@@ -78,9 +78,9 @@ class Notes:
     def please(self) -> float:
         """现在备一次。站点自己不能备份，只留个记号，由服务器上的定时任务来跑。"""
         if not (file := self.ask()):
-            raise Refuse("没有开“现在备一次”，先填 backup_ask", 422)
+            raise Refuse("未启用“立即备份”，请先填写 backup_ask", 422)
         if self.asked() or fresh(self.folder):
-            raise Refuse("刚备过，或者正等着跑", 409)
+            raise Refuse("刚完成备份，或备份正在等待执行", 409)
         try:
             Path(file).touch()
         except OSError:
@@ -108,18 +108,18 @@ class Notes:
             except FileNotFoundError:
                 if job == "send-backups":  # 没设置异地备份。本机备成过才说，不然一装好就催
                     if self.away() and (read(self.folder, "backup") or {}).get("ok"):
-                        out["backup away"] = "还没有异地备份。服务器坏了，备份会和数据一起没"
+                        out["backup away"] = "未配置异地备份。服务器损坏时，备份会与数据一同丢失"
                     continue
                 got = {"at": self.started, "ok": True}  # 刚装好，还没轮到它
             except ValueError:
                 got = {"at": 0, "ok": True}
             if not got["ok"]:
-                out[f"backup {job}"] = f"{name}没成功：{got['text']}"
+                out[f"backup {job}"] = f"{name}失败：{got['text']}"
             elif got["at"] < now - longest:
-                out[f"backup {job}"] = f"{name}太久没跑了，看看服务器上的定时任务"
+                out[f"backup {job}"] = f"{name}长时间未执行，请检查服务器上的定时任务"
         if (when := self.asked()) and when < now - 2 * GAP:  # 刚备过时点的，要先等够间隔
-            out["backup asked"] = "点了“现在备一次”，一直没跑，看看服务器上的定时任务"
+            out["backup asked"] = "“立即备份”长时间未执行，请检查服务器上的定时任务"
         disk = self.disk()
         if disk["free"] < disk["total"] * 0.1:
-            out["backup disk"] = f"服务器硬盘快满了，还剩 {disk['free'] / 1e9:.1f} GB"
+            out["backup disk"] = f"服务器磁盘空间不足，剩余 {disk['free'] / 1e9:.1f} GB"
         return out

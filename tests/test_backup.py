@@ -25,7 +25,7 @@ def found(kit):
 def test_failed_then_fixed(found, site):
     folder = site.data_dir("backup")
     note(folder, "backup", False, "连不上数据库")
-    assert found() == {"backup": "备份没成功：连不上数据库"}
+    assert found() == {"backup": "备份失败：连不上数据库"}
     note(folder, "backup", True)
     note(folder, "send-backups", True)
     assert found() == {}
@@ -37,7 +37,7 @@ def test_only_on_this_machine(found, site):
     note(folder, "backup", False, "连不上数据库")
     assert set(found()) == {"backup"}  # 本机都没备成，先管这个
     note(folder, "backup", True)
-    assert found() == {"away": "还没有异地备份。服务器坏了，备份会和数据一起没"}
+    assert found() == {"away": "未配置异地备份。服务器损坏时，备份会与数据一同丢失"}
     site.stored["backup_away"] = False
     assert found() == {}
     site.stored["backup_away"] = True
@@ -51,9 +51,9 @@ def test_stopped_running(found, site):
     folder = site.data_dir("backup")
     for job, (_, longest) in NOTES.items():
         (folder / f"{job}.json").write_text(json.dumps({"at": time.time() - longest - 60, "ok": True}), "utf-8")
-    assert set(found()) == set(NOTES) and "太久没跑" in found()["backup-check"]
+    assert set(found()) == set(NOTES) and "长时间未执行" in found()["backup-check"]
     (folder / "backup.json").write_text("写到一半", "utf-8")
-    assert "太久没跑" in found()["backup"]
+    assert "长时间未执行" in found()["backup"]
 
 
 def test_never_ran(found, kit):
@@ -101,7 +101,7 @@ def test_back_up_now(client, site, kit, found, tmp_path):
     assert set(found()) == {"backup"}
     os.utime(ask, (time.time() - 1300,) * 2)
     (folder / "backup.json").write_text(json.dumps({**data, "at": time.time() - 9000, "ok": True}), "utf-8")
-    assert "一直没跑" in found()["asked"]
+    assert "长时间未执行" in found()["asked"]
     note(folder, "backup", True)
     assert page()["asked"] is None and "asked" not in found()
 
