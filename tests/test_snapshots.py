@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 from cryptography.exceptions import InvalidTag
+from eavekit.sql import MARK, wipe
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 from sunlatch.snapshots import b64
 
 from eavekit_backup import __main__ as commands
@@ -21,16 +23,21 @@ from eavekit_backup.config import Ops
 from eavekit_backup.notes import Notes
 
 PG = os.environ.get("EAVEKIT_TEST_DB")
-pytestmark = pytest.mark.skipif(not PG or not shutil.which("pg_dump"), reason="要有 PostgreSQL 和 pg_dump")
+MYSQL = PG and b.is_mysql(b.driver(PG))
+TOOL = "pg_dump" if not MYSQL else "mysqldump" if shutil.which("mysqldump") else "mariadb-dump"
+pytestmark = pytest.mark.skipif(not PG or not shutil.which(TOOL), reason="要有数据库和它的导出命令")
+
+NEW = "CREATE DATABASE backup_restored" + (" CHARACTER SET utf8mb4 COLLATE utf8mb4_bin" if MYSQL else "")
 
 
 @pytest.fixture
 def db():
     engine = create_engine(PG, isolation_level="AUTOCOMMIT")
     with engine.connect() as conn:
-        for line in ("DROP SCHEMA public CASCADE", "CREATE SCHEMA public", "CREATE TABLE notes (text varchar)", "INSERT INTO notes VALUES ('备份我')"):
+        wipe(engine)
+        odd = engine.dialect.identifier_preparer.quote("Odd name")
+        for line in ("CREATE TABLE notes (text varchar(200))", "INSERT INTO notes VALUES ('备份我')", f"CREATE TABLE {odd} (a int)"):
             conn.execute(text(line))
-        conn.execute(text('CREATE TABLE "Odd name" (a int)'))
         yield conn
     engine.dispose()
 
@@ -46,9 +53,9 @@ def test_backup_drill_and_restore(ops, db):
     assert not any("备份我".encode() in f.read_bytes() for f in Path(ops.folder).rglob("*") if f.is_file())
     db.execute(text("INSERT INTO notes VALUES ('备份以后来的')"))
     got = b.drill(ops)
-    assert got["name"] == name == "20261225-042000" and got["table_counts"] == {"Odd name": 0, "notes": 1}
+    assert got["name"] == name == "20261225-042000" and got["table_counts"] == {MARK: 0, "Odd name": 0, "notes": 1}
     db.execute(text("DROP DATABASE IF EXISTS backup_restored"))
-    db.execute(text("CREATE DATABASE backup_restored"))
+    db.execute(text(NEW))
     url = b.driver(PG).set(database="backup_restored")
     try:
         with pytest.raises(InvalidTag):
@@ -59,16 +66,16 @@ def test_backup_drill_and_restore(ops, db):
             assert conn.scalars(text("SELECT text FROM notes")).all() == ["备份我"]
         engine.dispose()
     finally:
-        db.execute(text("DROP DATABASE backup_restored WITH (FORCE)"))
+        db.execute(text("DROP DATABASE backup_restored" + ("" if MYSQL else " WITH (FORCE)")))
 
 
 def test_temporary_tables_come_back_empty(ops, db):
-    db.execute(text("CREATE UNLOGGED TABLE marks (tag text)"))
+    db.execute(text("CREATE TABLE marks (tag text) COMMENT '不进备份'" if MYSQL else "CREATE UNLOGGED TABLE marks (tag text)"))
     db.execute(text("INSERT INTO marks VALUES ('过期就该没了')"))
     name = b.create(ops)["name"]
     assert "marks" not in b.drill(ops)["table_counts"]
     db.execute(text("DROP DATABASE IF EXISTS backup_restored"))
-    db.execute(text("CREATE DATABASE backup_restored"))
+    db.execute(text(NEW))
     url = b.driver(PG).set(database="backup_restored")
     try:
         b.restore(ops, name, url.render_as_string(hide_password=False))
@@ -77,12 +84,13 @@ def test_temporary_tables_come_back_empty(ops, db):
             assert conn.scalar(text("SELECT count(*) FROM marks")) == 0
         engine.dispose()
     finally:
-        db.execute(text("DROP DATABASE backup_restored WITH (FORCE)"))
+        db.execute(text("DROP DATABASE backup_restored" + ("" if MYSQL else " WITH (FORCE)")))
 
 
+@pytest.mark.skipif(bool(MYSQL), reason="以前的备份只有 PostgreSQL 的")
 def test_old_backups_counted_temporary_tables_too(ops, db, monkeypatch):
     """只升级了一半：备份是旧版做的，演练是新版做的。"""
-    db.execute(text("CREATE UNLOGGED TABLE marks (tag text)"))
+    db.execute(text("CREATE TABLE marks (tag text) COMMENT '不进备份'" if MYSQL else "CREATE UNLOGGED TABLE marks (tag text)"))
     db.execute(text("INSERT INTO marks VALUES ('临时的')"))
     with monkeypatch.context() as old:
         old.setattr(b, "_short", lambda conn: set())
@@ -104,6 +112,38 @@ def test_drill_never_touches_the_live_database(ops):
     b.create(ops)
     with pytest.raises(RuntimeError, match="正在用的库"):
         b.drill(replace(ops, drill=b.driver(PG).database))
+
+
+@pytest.mark.skipif(not MYSQL, reason="只管 MySQL 和 MariaDB")
+def test_mysql_keeps_everything_as_it_was(ops, db):
+    """换行、引号、字节、像 SQL 的文字都原样回来；触发器换了账号也在；不往有东西的库里放。"""
+    odd = "一行\n二行\r\n'\"\\ `x`\nINSERT INTO `notes` VALUES ('假的');\n-- Dump completed\n😀"
+    db.execute(text("CREATE TABLE more (id int PRIMARY KEY, words longtext, raw longblob, at datetime(6))"))
+    db.execute(text("INSERT INTO more VALUES (1, :w, :r, '2026-12-26 01:02:03.456789'), (2, NULL, NULL, NULL)"), {"w": odd, "r": bytes(range(256))})
+    db.execute(text("CREATE TRIGGER keep BEFORE DELETE ON more FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'no'"))
+    name = b.create(ops)["name"]
+    assert b.drill(ops)["table_counts"] == {MARK: 0, "Odd name": 0, "more": 2, "notes": 1}
+    for line in ("DROP DATABASE IF EXISTS backup_restored", NEW, "DROP USER IF EXISTS backup_mover", "CREATE USER backup_mover IDENTIFIED BY 'a\"b\\\\c#'",
+                 "GRANT ALL ON backup_restored.* TO backup_mover"):
+        db.execute(text(line))
+    if not db.dialect.is_mariadb:
+        db.execute(text("SET GLOBAL log_bin_trust_function_creators = 1"))
+    url = b.driver(PG).set(database="backup_restored", username="backup_mover", password='a"b\\c#').render_as_string(hide_password=False)
+    engine = create_engine(b.driver(url))
+    try:
+        b.restore(ops, name, url)
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT words, raw, at FROM more WHERE id = 1")).one() == (odd, bytes(range(256)), datetime(2026, 12, 26, 1, 2, 3, 456789))
+            with pytest.raises(DBAPIError, match="no"):
+                conn.execute(text("DELETE FROM more"))
+        with pytest.raises(RuntimeError, match="空库"):
+            b.restore(ops, name, url)
+        with pytest.raises(RuntimeError, match="另一种数据库"):
+            b.restore(ops, name, "postgresql://nobody@127.0.0.1/x")
+    finally:
+        engine.dispose()
+        db.execute(text("DROP DATABASE backup_restored"))
+        db.execute(text("DROP USER backup_mover"))
 
 
 def test_old_backups_go(ops):
@@ -167,7 +207,7 @@ def test_commands(ops, monkeypatch, capsys, tmp_path):
     assert capsys.readouterr().out == ""
     commands.main()
     assert "KB" in capsys.readouterr().out and [x["before"] for x in notes.items()] == ["", "1"]  # 升级前那份还在
-    assert "2 张表条数一致" in said and "完好" in said and "从版本 1 升级之前留的" in said
+    assert "3 张表条数一致" in said and "完好" in said and "从版本 1 升级之前留的" in said
 
 
 def test_nothing_is_cleaned_while_reading(ops):

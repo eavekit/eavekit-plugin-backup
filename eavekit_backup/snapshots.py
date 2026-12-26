@@ -12,11 +12,20 @@ from pathlib import Path
 from sqlalchemy import create_engine, inspect, make_url, text
 from sunlatch.snapshots import Repo, parse_key
 
+from . import mysql
+
 KEEP = {"daily": 7, "weekly": 4, "monthly": 6}  # 每天、每周、每月各留最近几份
 
 
 def driver(url: str):
-    return make_url(url).set(drivername="postgresql+psycopg")
+    u = make_url(url)
+    if not u.drivername.startswith(("mysql", "mariadb")):
+        return u.set(drivername="postgresql+psycopg")
+    return u.set(drivername="mysql+pymysql").update_query_dict({"charset": "utf8mb4"})
+
+
+def is_mysql(u) -> bool:
+    return u.drivername == "mysql+pymysql"
 
 
 def _tool(name: str, url: str, *args: str) -> None:
@@ -47,6 +56,8 @@ def _counts(conn) -> dict[str, int]:
 
 
 def _short(conn) -> set[str]:
+    if conn.dialect.name == "mysql":
+        return mysql.short(conn)
     return set(conn.scalars(text("SELECT relname FROM pg_class WHERE relpersistence = 'u' AND relnamespace = current_schema()::regnamespace")))
 
 
@@ -130,13 +141,16 @@ def intact(ops, name: str) -> None:
 
 
 def create(ops, now: datetime | None = None) -> dict:
-    """在线备份，不用停服务。条数和数据取自同一份数据库快照，演练时要一条不差。"""
+    """在线备份，不用停服务。条数和数据是同一刻的，演练时要一条不差。"""
     repo, now = library(ops), now or datetime.now(timezone(timedelta(hours=ops.hours)))
     engine = create_engine(driver(ops.backup)).execution_options(isolation_level="REPEATABLE READ")
     with tempfile.TemporaryDirectory() as temp, engine.begin() as conn:
-        snapshot, dump = conn.scalar(text("SELECT pg_export_snapshot()")), Path(temp) / "dump"
-        counts = _counts(conn)
-        _tool("pg_dump", ops.backup, "--format=custom", "--no-owner", "--no-acl", "--no-unlogged-table-data", f"--snapshot={snapshot}", f"--file={dump}")
+        dump = Path(temp) / "dump"
+        if is_mysql(engine.url):
+            counts = mysql.dump(engine.url, conn, dump)
+        else:
+            snapshot, counts = conn.scalar(text("SELECT pg_export_snapshot()")), _counts(conn)
+            _tool("pg_dump", ops.backup, "--format=custom", "--no-owner", "--no-acl", "--no-unlogged-table-data", f"--snapshot={snapshot}", f"--file={dump}")
         done = repo.take(f"{now:%Y%m%d-%H%M%S}", [("dump", dump)], required=["dump"], created=now.timestamp(), table_counts=counts)
     engine.dispose()
     return done
@@ -148,10 +162,27 @@ def restore(ops, name: str, url: str) -> dict:
         got = library(ops).restore(name, Path(temp))
         if got["bad"]:
             raise RuntimeError(f"备份 {name} 坏了：{'；'.join(got['bad'])}")
+        with (Path(temp) / "dump").open("rb") as file:
+            postgres = file.read(5) == b"PGDMP"
+        if postgres is is_mysql(driver(url)):
+            raise RuntimeError(f"备份 {name} 是 {'PostgreSQL' if postgres else 'MySQL 或 MariaDB'} 的，不能恢复到另一种数据库里")
+        if not postgres:
+            return _load(url, Path(temp), got["manifest"])
         _tool("pg_restore", url, "--no-owner", "--no-acl", f"--file={temp}/all.sql", f"{temp}/dump")
         _drop_new_settings(Path(temp) / "all.sql", Path(temp) / "sql")
         _tool("psql", url, "--no-psqlrc", "--quiet", "--single-transaction", "--set=ON_ERROR_STOP=1", f"--file={temp}/sql")
     return got["manifest"]
+
+
+def _load(url: str, temp: Path, head: dict) -> dict:
+    engine = create_engine(driver(url))
+    with engine.connect() as conn:
+        if inspect(conn).get_table_names():  # 它建表撤不回来，也不管原来有没有，所以只往空库里放
+            raise RuntimeError("要恢复到一个空库里，这个库里已经有表了")
+        maria = conn.dialect.is_mariadb
+    engine.dispose()
+    mysql.load(driver(url), maria, temp / "dump")
+    return head
 
 
 def drill(ops) -> dict:
@@ -163,7 +194,7 @@ def drill(ops) -> dict:
     with admin.connect() as conn:
         drill = conn.dialect.identifier_preparer.quote(ops.drill)
         conn.execute(text(f"DROP DATABASE IF EXISTS {drill}"))
-        conn.execute(text(f"CREATE DATABASE {drill} TEMPLATE template0"))
+        conn.execute(text(f"CREATE DATABASE {drill} " + ("CHARACTER SET utf8mb4 COLLATE utf8mb4_bin" if is_mysql(temp) else "TEMPLATE template0")))
         try:
             head = restore(ops, name, temp.render_as_string(hide_password=False))
             engine = create_engine(temp)
@@ -171,7 +202,7 @@ def drill(ops) -> dict:
                 found, short = _counts(copy), _short(copy)
             engine.dispose()
         finally:
-            conn.execute(text(f"DROP DATABASE IF EXISTS {drill} WITH (FORCE)"))
+            conn.execute(text(f"DROP DATABASE IF EXISTS {drill}" + ("" if is_mysql(temp) else " WITH (FORCE)")))
     admin.dispose()
     then = {t: n for t, n in head["table_counts"].items() if t not in short}  # 0.2.1 以前的备份连临时表也数了
     if found != then:

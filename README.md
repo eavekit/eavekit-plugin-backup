@@ -38,7 +38,7 @@ kit = Kit(Site(), [Backup()])
 
 “上次备份”也能放在首页、侧边栏、弹窗和顶栏。最后放哪，站点里可以调。
 
-要协议 0.1，不用参数。只能备份 PostgreSQL，要有版本不低于数据库的 `pg_dump`、`pg_restore` 和 `psql`。
+要协议 0.1，不用参数。能备份 PostgreSQL、MySQL 和 MariaDB，不管 SQLite。命令要在 `PATH` 里，版本不低于数据库：PostgreSQL 是 `pg_dump`、`pg_restore`、`psql`；MySQL 是 `mysqldump`、`mysql`；MariaDB 是 `mariadb-dump`、`mariadb`。后两种还要 `pip install 'eavekit-backup[mysql]'`。
 
 不要它：从清单里去掉，重启。命令和这个开关无关，一直能用。
 
@@ -72,13 +72,19 @@ kit = Kit(Site(), [Backup()])
 
 ## 数据表
 
-没有。备份文件里有整个数据库，包括个人信息，都是加密的。只有不记日志的表（PostgreSQL 的 `UNLOGGED`）不带内容，恢复出来是空表。插件有过期就该消失的数据，就放在这种表里。
+没有。备份文件里有整个数据库，包括个人信息，都是加密的。只有不记日志的表（PostgreSQL 的 `UNLOGGED`），和说明写着 `不进备份` 的表（MySQL、MariaDB），不带内容，恢复出来是空表。插件有过期就该消失的数据，就放在这种表里。
 
 ## 停用和移除
 
 去掉插件后，备份文件和定时任务都还在，照常备份，只是没人提醒。不再要备份了，先停掉定时任务，再删备份文件夹。
 
 ## 升级记录
+
+### 0.2.9
+
+能备份、演练和恢复 MySQL、MariaDB，配置和命令一样，`backup` 写成 `mysql://` 开头的地址就是。要另外装 `pymysql`（`pip install 'eavekit-backup[mysql]'`）和版本不低于数据库的 `mysqldump`、`mysql`，MariaDB 是 `mariadb-dump`、`mariadb`。这两种只往空库里恢复。PostgreSQL 的备份没有变，以前的备份照样能用。
+
+要框架 0.1.25。没有升级步骤，能直接退回 0.2.8。
 
 ### 0.2.8
 

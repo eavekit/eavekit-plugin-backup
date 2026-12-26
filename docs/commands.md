@@ -14,6 +14,12 @@ python -m eavekit_backup --offsite offsite.toml send-backups
 python -m eavekit_backup --offsite offsite.toml fetch-backups 空文件夹
 ```
 
+数据库是 MySQL、MariaDB 时：
+
+- `backup` 的账号要有整个库的 `SELECT`、`SHOW VIEW`、`TRIGGER`，和演练那个库的全部权限。库里有触发器（装了安全防护就有）、又开着二进制日志的，演练和恢复还要打开 `log_bin_trust_function_creators`。
+- 只往空库里恢复。它建表撤不回来，做到一半失败了，删掉那个库重新建一个再来。建库写 `CHARACTER SET utf8mb4 COLLATE utf8mb4_bin`。
+- 一种数据库的备份不能恢复到另一种里，MySQL 和 MariaDB 之间也没有试过。
+
 同时只会跑一个备份，后来的等前一个做完。演练和恢复的时候，备份也先等着。异地备份碰上本机在清理，会自己重来。
 
 ## 配置
@@ -58,7 +64,7 @@ python -m eavekit_backup --ops ops.toml backup --if-asked /ask/backup
 
 照这个顺序：
 
-1. 在新服务器上装好同一版程序和 PostgreSQL，建好账号和空库，把上面几样放回去，站点先不要启动。
+1. 在新服务器上装好同一版程序和数据库，建好账号和空库，把上面几样放回去，站点先不要启动。
 2. `fetch-backups 空文件夹` 取回备份，再把 `ops.toml` 的 `folder` 指到它。
 3. `backups` 看有哪几份，`restore` 恢复最新的，或者写明哪一份。目标库不是空的会拒绝。
 4. 启动站点，登录，打开一条加密过的内容，能读出来才算数。
