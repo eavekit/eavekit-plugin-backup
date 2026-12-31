@@ -34,7 +34,7 @@ def _tool(name: str, url: str, *args: str) -> None:
     env = {**os.environ, **where, "PGUSER": u.username or "", "PGPASSWORD": u.password or ""}
     done = subprocess.run([name, *args], env=env, capture_output=True, text=True)
     if done.returncode:
-        raise RuntimeError(f"{name} 没成功：{done.stderr.strip()[-500:]}")
+        raise RuntimeError(f"{name} 失败：{done.stderr.strip()[-500:]}")
 
 
 def _drop_new_settings(source: Path, target: Path) -> None:
@@ -128,7 +128,7 @@ def listed(ops) -> list[dict]:
             head = repo.load_snapshot(name)
             one |= {"at": int(head["created"] * 1000) if "created" in head else None, "size": sum(f["size"] for f in head["files"])}
         except Exception as e:  # 一份坏了不影响看别的
-            one["bad"] = f"读不出来（{type(e).__name__}），文件坏了，或者不是这把 backup_key"
+            one["bad"] = f"无法读取（{type(e).__name__}），文件已损坏或 backup_key 不匹配"
         out.append(one)
     return out
 
@@ -137,7 +137,7 @@ def intact(ops, name: str) -> None:
     """不碰数据库，只看这份备份解不解得开、全不全。"""
     with tempfile.TemporaryDirectory() as temp:
         if bad := library(ops).restore(name, Path(temp))["bad"]:
-            raise RuntimeError(f"备份 {name} 坏了：{'；'.join(bad)}")
+            raise RuntimeError(f"备份 {name} 已损坏：{'；'.join(bad)}")
 
 
 def create(ops, now: datetime | None = None) -> dict:
@@ -161,7 +161,7 @@ def restore(ops, name: str, url: str) -> dict:
     with tempfile.TemporaryDirectory() as temp:
         got = library(ops).restore(name, Path(temp))
         if got["bad"]:
-            raise RuntimeError(f"备份 {name} 坏了：{'；'.join(got['bad'])}")
+            raise RuntimeError(f"备份 {name} 已损坏：{'；'.join(got['bad'])}")
         with (Path(temp) / "dump").open("rb") as file:
             postgres = file.read(5) == b"PGDMP"
         if postgres is is_mysql(driver(url)):

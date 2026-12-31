@@ -30,7 +30,7 @@ def add(jobs) -> None:
         one.set_defaults(run=run)
         if run is backup:
             one.add_argument("--before", default="", metavar="版本", help="升级前用：这份单独留住，退回这个版本时用它")
-            one.add_argument("--if-asked", default="", metavar="文件", help="站点上点了“现在备一次”才备，文件是站点的 backup_ask")
+            one.add_argument("--if-asked", default="", metavar="文件", help="仅在后台点击“立即备份”后执行，文件为站点的 backup_ask")
         if run in (look, restore):
             one.add_argument("name", nargs="?", default="", help="哪一份，比如 20261225-042000；不写就用最新的")
             one.add_argument("--before", default="", metavar="版本", help="用从这个版本升级之前留的那份")
@@ -90,7 +90,7 @@ def check(args) -> None:
             broken = b.library(ops).verify_cipher()["bad"]
             got = b.drill(ops)
         if broken:
-            raise SystemExit(f"最新的 {got['name']} 能恢复，但旧备份里有 {len(broken)} 个文件坏了：{'、'.join(broken[:5])}")
+            raise SystemExit(f"最新的 {got['name']} 可以恢复，但旧备份中有 {len(broken)} 个文件已损坏：{'、'.join(broken[:5])}")
         return f"{got['name']} 能恢复，{len(got['table_counts'])} 张表条数一致", {"name": got["name"]}
 
     noted(ops.status, "backup-check", work)
@@ -118,7 +118,7 @@ def look(args) -> None:
 def restore(args) -> None:
     ops = load(Ops, args.ops)
     if not ops.owner:
-        raise SystemExit("配置里没写 owner，不知道恢复到哪")
+        raise SystemExit("未配置 owner，无法确定恢复位置")
     url = b.driver(ops.owner).set(database=args.to).render_as_string(hide_password=False) if args.to else ops.owner
     with b.locked(ops, fcntl.LOCK_SH):
         got = b.restore(ops, b.pick(ops, args.name, args.before), url)

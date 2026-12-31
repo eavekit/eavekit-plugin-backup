@@ -78,13 +78,13 @@ class Notes:
     def please(self) -> float:
         """现在备一次。站点自己不能备份，只留个记号，由服务器上的定时任务来跑。"""
         if not (file := self.ask()):
-            raise Refuse("未启用“立即备份”，请先填写 backup_ask", 422)
+            raise Refuse("未启用“立即备份”，请先在站点配置中填写 backup_ask", 422)
         if self.asked() or fresh(self.folder):
             raise Refuse("刚完成备份，或备份正在等待执行", 409)
         try:
             Path(file).touch()
         except OSError:
-            raise Refuse(f"写不了 {file}", 503) from None
+            raise Refuse(f"无法写入 {file}，请检查文件夹权限", 503) from None
         return Path(file).stat().st_mtime
 
     def last(self) -> list[dict]:

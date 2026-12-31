@@ -104,7 +104,7 @@ def test_drill_notices_a_bad_backup(ops):
     data = bytearray(file.read_bytes())
     data[len(data) // 2] ^= 1
     file.write_bytes(data)
-    with pytest.raises(RuntimeError, match="坏了"):
+    with pytest.raises(RuntimeError, match="已损坏"):
         b.drill(ops)
 
 
@@ -204,7 +204,7 @@ def test_list_says_which_are_kept_and_which_are_broken(ops):
     b.create(ops, datetime(2026, 12, 2))
     (Path(ops.folder) / "snapshots/20261202-000000.snap").write_bytes(b"x")
     old, bad = b.listed(ops)
-    assert old["name"] == "20261201-000000" and old["size"] > 0 and old["before"] == "1" and old["at"] and "读不出来" in bad["bad"]
+    assert old["name"] == "20261201-000000" and old["size"] > 0 and old["before"] == "1" and old["at"] and "无法读取" in bad["bad"]
 
 
 def test_commands(ops, monkeypatch, capsys, tmp_path):

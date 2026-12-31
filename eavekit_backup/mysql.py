@@ -74,7 +74,7 @@ def _login(u: URL, folder: str):
 def _run(what: list[str], **more) -> None:
     done = subprocess.run(what, stderr=subprocess.PIPE, **more)
     if done.returncode:
-        raise RuntimeError(f"{what[0]} 没成功：{done.stderr.decode(errors='replace').strip()[-500:]}")
+        raise RuntimeError(f"{what[0]} 失败：{done.stderr.decode(errors='replace').strip()[-500:]}")
 
 
 def _tools(maria: bool) -> tuple[str, str]:

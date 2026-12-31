@@ -51,7 +51,7 @@ class Bucket:
             code = (ET.fromstring(e.read() or b"<e/>").findtext("{*}Code") or "") if e.headers.get_content_type().endswith("xml") else ""
             raise RuntimeError(f"对象存储回了 {e.code} {code}".strip()) from None
         except OSError as e:
-            raise RuntimeError("连不上对象存储") from e
+            raise RuntimeError("无法连接对象存储，请稍后重试") from e
 
     def list(self) -> dict[str, int]:
         """已经有哪些文件，各多大。"""
@@ -116,7 +116,7 @@ def _send(folder: Path, bucket: Bucket) -> dict:
         except FileNotFoundError:
             content = b""
         if hashlib.sha256(content).hexdigest() != here[name][1]:
-            raise Changed(f"本机的备份文件 {name} 坏了，没有往外传")
+            raise Changed(f"本机备份文件 {name} 已损坏，未同步到异地")
         bucket.put(name, content)
 
     new = sorted(name for name, (size, _) in here.items() if there.get(name) != size)

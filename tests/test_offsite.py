@@ -128,7 +128,7 @@ def test_index_still_being_written(repo, tmp_path):
 def test_broken_file_is_not_sent(repo):
     name = next(n for n in repo.index() if n.startswith("objects/"))
     (repo.root / name).write_bytes(b"x" * 50)
-    with pytest.raises(RuntimeError, match="坏了"):
+    with pytest.raises(RuntimeError, match="已损坏"):
         send(repo.root, FakeBucket())
 
 
