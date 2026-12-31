@@ -146,6 +146,34 @@ def test_mysql_keeps_everything_as_it_was(ops, db):
         db.execute(text("DROP USER backup_mover"))
 
 
+@pytest.mark.skipif(not MYSQL, reason="只管 MySQL 和 MariaDB")
+@pytest.mark.parametrize("how", ["direct", "role"])
+def test_mysql_backup_stops_without_the_trigger_right(ops, db, how):
+    """账号少这个权限时，导出命令会悄悄漏掉触发器。补上以后备份里要有。"""
+    base = b.driver(PG).database
+    db.execute(text("CREATE TRIGGER keep BEFORE DELETE ON notes FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'no'"))
+    for line in ("DROP USER IF EXISTS backup_reader", "DROP ROLE IF EXISTS backup_role", "CREATE USER backup_reader IDENTIFIED BY 'reader'", "CREATE ROLE backup_role",
+                 f"GRANT SELECT, SHOW VIEW ON `{base}`.* TO backup_reader"):
+        db.execute(text(line))
+    reader = replace(ops, backup=b.driver(PG).set(username="backup_reader", password="reader").render_as_string(hide_password=False))
+    try:
+        with pytest.raises(RuntimeError, match="TRIGGER"):
+            b.create(reader)
+        assert b.library(ops).snapshots() == []
+        if how == "direct":
+            db.execute(text(f"GRANT TRIGGER ON `{base}`.* TO backup_reader"))
+        else:
+            db.execute(text(f"GRANT TRIGGER ON `{base}`.* TO backup_role"))
+            db.execute(text("GRANT backup_role TO backup_reader"))
+            db.execute(text(f"SET DEFAULT ROLE backup_role {'FOR' if db.dialect.is_mariadb else 'TO'} backup_reader"))
+        name = b.create(reader)["name"]
+        b.library(ops).restore(name, Path(ops.folder).parent / "out")
+        assert b"TRIGGER" in (Path(ops.folder).parent / "out/dump").read_bytes()
+    finally:
+        db.execute(text("DROP USER backup_reader"))
+        db.execute(text("DROP ROLE backup_role"))
+
+
 def test_old_backups_go(ops):
     for day in range(1, 11):
         b.create(ops, datetime(2026, 12, day, 4, 20))

@@ -13,7 +13,7 @@ class Backup(Plugin):
     title = "备份"
     tags = ("数据", "安全")
     protocol = "0.1"
-    version = "0.2.10"
+    version = "0.2.11"
     project = "eavekit/eavekit-plugin-backup"
     needs = ("storage",)
     permissions = (Permission("backup:read", "查看备份状态", "备份"), Permission("backup:run", "立即备份", "备份"))

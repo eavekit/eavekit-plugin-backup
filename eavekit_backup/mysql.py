@@ -12,11 +12,49 @@ from sqlalchemy.engine import URL
 SKIP = "不进备份"  # 表的说明写着这几个字的，是临时数据，只备份结构
 END = b"-- Dump completed"
 _ROW = re.compile(rb"INSERT INTO `((?:[^`]|``)+)` VALUES ")
+_GRANT = re.compile(r"(GRANT|REVOKE) (.+?) ON (?:TABLE )?([`\"]?)((?:[^`\"]|``)+)\3\.\* (?:TO|FROM) ")
 _OWNER = re.compile(rb"^(/\*!50003 CREATE\*/ )/\*!50017 DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*`\*/ ")
 
 
 def short(conn) -> set[str]:
     return set(conn.scalars(text("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_comment = :skip"), {"skip": SKIP}))
+
+
+def _covers(pattern: str, base: str) -> bool:
+    """授权里的库名可以写通配符：% 是任意多个字，_ 是任意一个字，前面加反斜杠的是字本身。"""
+    parts = re.findall(r"\\.|.", pattern, re.S)
+    return bool(re.fullmatch("".join({"%": ".*", "_": "."}.get(p) or re.escape(p[-1]) for p in parts), base, re.S))
+
+
+def _may_dump_triggers(grants: list[str], base: str) -> bool:
+    """看 SHOW GRANTS 的结果，有没有整个库的 TRIGGER 权限。直接写这个库名的授权比通配符的优先，和数据库的规矩一样。"""
+    everywhere, exact, wild = False, [], []
+    for line in grants:
+        if not (m := _GRANT.match(line)):
+            continue
+        kind, rights, name = m[1], {r.strip().upper() for r in m[2].split(",")}, m[4].replace("``", "`")
+        has = bool(rights & {"TRIGGER", "ALL PRIVILEGES", "ALL"})
+        if kind == "REVOKE":  # MySQL 可以给了全部库，再单独收回一个
+            if has and name == base:
+                return False
+        elif name == "*":
+            everywhere |= has
+        elif base in (name, re.sub(r"\\(.)", r"\1", name)):
+            exact.append(has)
+        elif _covers(name, base):
+            wild.append(has)
+    return everywhere or any(exact or wild)
+
+
+def _check_triggers(conn) -> None:
+    """没有 TRIGGER 权限时，导出命令和 information_schema 都看不到触发器，也不报错，数是数不出来的，只能看权限。"""
+    base, ask = conn.scalar(text("SELECT DATABASE()")), "SHOW GRANTS"
+    if not conn.dialect.is_mariadb and conn.dialect.server_version_info >= (8,):
+        roles = conn.scalar(text("SELECT CURRENT_ROLE()"))
+        if roles and roles != "NONE":  # 权限是从角色来的，要点名才会展开
+            ask = "SHOW GRANTS FOR CURRENT_USER() USING " + roles.replace(":", r"\:")
+    if not _may_dump_triggers(list(conn.scalars(text(ask))), base):
+        raise RuntimeError(f"备份账号没有整个库的 TRIGGER 权限，备份里会缺少触发器，已停止。先执行 GRANT TRIGGER ON `{base}`.* TO 备份账号，再重新备份")
 
 
 @contextmanager
@@ -50,10 +88,11 @@ def _tools(maria: bool) -> tuple[str, str]:
 def dump(u: URL, conn, file: Path) -> dict[str, int]:
     """整个库导出到 file，返回各表几条。条数就从导出的内容里数，一行一条，所以和备份一定对得上。"""
     tool, _ = _tools(conn.dialect.is_mariadb)
+    _check_triggers(conn)
     base, skip = u.database or "", sorted(short(conn))
     tables = sorted(inspect(conn).get_table_names())
     said = subprocess.run([tool, "--version"], capture_output=True, text=True).stdout
-    how = ["--single-transaction", "--quick", "--no-tablespaces", "--skip-extended-insert", "--hex-blob", "--default-character-set=utf8mb4", "--skip-dump-date",
+    how = ["--single-transaction", "--quick", "--no-tablespaces", "--skip-extended-insert", "--hex-blob", "--triggers", "--default-character-set=utf8mb4", "--skip-dump-date",
            *([] if "MariaDB" in said else ["--set-gtid-purged=OFF", "--loose-column-statistics=0"])]  # 后一个：去问 MariaDB 没有的统计表，会停在那
     with _login(u, str(file.parent)) as login, file.open("wb") as out:
         _run([tool, login, *how, *(f"--ignore-table={base}.{t}" for t in skip), base], stdout=out)

@@ -16,7 +16,7 @@ python -m eavekit_backup --offsite offsite.toml fetch-backups 空文件夹
 
 数据库是 MySQL、MariaDB 时：
 
-- `backup` 的账号要有整个库的 `SELECT`、`SHOW VIEW`、`TRIGGER`，和演练那个库的全部权限。库里有触发器（装了安全防护就有）、又开着二进制日志的，演练和恢复还要打开 `log_bin_trust_function_creators`。
+- `backup` 的账号要有整个库的 `SELECT`、`SHOW VIEW`、`TRIGGER`，和演练那个库的全部权限。没有整个库的 `TRIGGER` 权限时，备份会报错并停止，因为导出命令看不到触发器，也不会提示。库里有触发器（装了安全防护就有）、又开着二进制日志的，演练和恢复还要打开 `log_bin_trust_function_creators`。
 - 只往空库里恢复。它建表撤不回来，做到一半失败了，删掉那个库重新建一个再来。建库写 `CHARACTER SET utf8mb4 COLLATE utf8mb4_bin`。
 - 一种数据库的备份不能恢复到另一种里，MySQL 和 MariaDB 之间也没有试过。
 
