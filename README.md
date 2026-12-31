@@ -2,22 +2,29 @@
 
 # 备份
 
+[![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.2.10-blue)](https://github.com/eavekit/eavekit-plugin-backup/releases/latest)
+[![测试](https://github.com/eavekit/eavekit-plugin-backup/actions/workflows/check.yml/badge.svg?event=pull_request)](https://github.com/eavekit/eavekit-plugin-backup/actions/workflows/check.yml)
+[![框架](https://img.shields.io/badge/%E6%A1%86%E6%9E%B6-%E2%89%A5%200.1.25-blue)](https://github.com/eavekit/eavekit/releases)
+[![Python](https://img.shields.io/badge/Python-%E2%89%A5%203.12-blue)](https://www.python.org/downloads/)
+
 每日加密备份，定期恢复演练，支持异地备份。
 
 ## 做什么
 
-- 加密、去重，留最近 7 天、4 周、6 个月，每天只留最后一份。
-- 恢复演练：把最新的一份恢复到临时库，核对每张表的条数。
-- 升级前的那份单独留住，退回旧版用，留最近三个版本。
-- 能再传一份到对象存储。传出去的本来就是加密的，本机备份突然少了一大半时不会跟着删。
-- 后台能看有哪些备份、演练过没有、传走了没有，能点“立即备份”。
-- 太久没备、没备成、一直没有异地备份、硬盘快满，会交给告警插件。
+- 备份加密并去重，保留最近 7 天、4 周和 6 个月，每天只保留最后一份。
+- 恢复演练：将最新的备份恢复到临时数据库，核对每张表的行数。
+- 升级前的备份单独保留，用于回退版本，保留最近三个版本。
+- 支持异地备份到对象存储。上传的内容已加密，本机备份突然大量减少时不会同步删除。
+- 在后台查看备份、演练和异地备份的状态，可以点击“立即备份”。
+- 长时间没有备份、备份失败、一直没有异地备份或硬盘将满时，交给告警插件。
 
-备份由服务器上的定时任务用自己的账号跑，网页碰不到备份密钥。
+备份由服务器上的定时任务使用单独的账号执行，网页无法接触备份密钥。
 
-不做的：备份文件（只备份数据库）、在页面上恢复。
+不支持：备份文件（只备份数据库）、在页面上恢复。
 
 ## 安装和开关
+
+需要协议 0.1，创建插件时无需参数。支持备份 PostgreSQL、MySQL 和 MariaDB，不支持 SQLite。
 
 ```bash
 pip install vendor/*.whl
@@ -27,34 +34,50 @@ pip install vendor/*.whl
 kit = Kit(Site(), [Backup()])
 ```
 
-1. `python -m eavekit_backup new-backup-key` 生成备份密钥。**丢了就打不开备份**，另外抄一份放在服务器以外。
-2. 写好 `ops.toml`，每天跑一次 `backup`，每月跑一次 `backup-check`。
-3. 要传到别处，再写 `offsite.toml`，每天跑一次 `send-backups`。
-4. 要用“立即备份”，填 `backup_ask`，加一条每分钟的定时任务。
+以下命令需要在 `PATH` 中，版本不低于数据库：
 
-两份配置怎么写、所有命令、服务器没了怎么从零恢复，都在 [docs/commands.md](docs/commands.md)。
+| 数据库 | 命令 |
+|---|---|
+| PostgreSQL | `pg_dump`、`pg_restore`、`psql` |
+| MySQL | `mysqldump`、`mysql` |
+| MariaDB | `mariadb-dump`、`mariadb` |
 
-页面用现成的：`import backup from 'eavekit-backup-web/page.js'`，把 `backup(host)` 放进 `createKit` 的 `plugins`。装了插件管理的站点，在后台装上就有。
+MySQL 和 MariaDB 还需要运行 `pip install 'eavekit-backup[mysql]'`。
 
-“上次备份”也能放在首页、侧边栏、弹窗和顶栏。最后放哪，站点里可以调。
+1. 运行 `python -m eavekit_backup new-backup-key` 生成备份密钥。**密钥丢失后无法打开备份**，需要另外在服务器以外保存一份。
+2. 编写 `ops.toml`，每天运行一次 `backup`，每月运行一次 `backup-check`。
+3. 需要异地备份时，编写 `offsite.toml`，每天运行一次 `send-backups`。
+4. 需要“立即备份”时，填写 `backup_ask`，并添加一条每分钟运行的定时任务。
 
-要协议 0.1，不用参数。能备份 PostgreSQL、MySQL 和 MariaDB，不管 SQLite。命令要在 `PATH` 里，版本不低于数据库：PostgreSQL 是 `pg_dump`、`pg_restore`、`psql`；MySQL 是 `mysqldump`、`mysql`；MariaDB 是 `mariadb-dump`、`mariadb`。后两种还要 `pip install 'eavekit-backup[mysql]'`。
+两份配置的写法、全部命令和服务器损坏后的恢复步骤，见 [docs/commands.md](docs/commands.md)。
 
-不要它：从清单里去掉，重启。命令和这个开关无关，一直能用。
+安装了插件管理的站点，在后台安装后即可使用。自行接入页面时：
+
+```js
+import backup from 'eavekit-backup-web/page.js'
+```
+
+将 `backup(host)` 放进 `createKit` 的 `plugins`。
+
+“上次备份”可放在首页、侧边栏、弹窗和顶栏，位置在站点中调整。
+
+停用：从清单中移除插件，然后重启。备份命令不受影响，仍可使用。
 
 ## 依赖
 
-- 必须有的：站点提供 `storage`。命令和站点靠这个目录交接结果，站点只读就够。
-- 给别人用的：往公共位置 `monitor.checks` 放了哪里没跑好，由告警插件来问。没装告警也能跑，只是没人说。
-- 异地备份会连你填的存储桶。
-- 部署脚本会用到命令 `python -m eavekit_backup`，和站点目录里的 `backup.json`。站点有自己的命令行时，用 `eavekit_backup.__main__.add(子命令)` 加进去。
+没有必须安装的插件。
+
+- 必需：站点提供 `storage`。备份命令通过该目录向站点提供结果，站点只需要读取权限。
+- 提供给其他插件：备份、演练和异地备份出现问题时，在 `monitor.checks` 中报告，由告警插件读取。没有安装告警插件时不影响使用，只是不发送告警。
+- 外部连接：异地备份连接设置中填写的存储桶。
+- 部署脚本使用命令 `python -m eavekit_backup` 和站点目录中的 `backup.json`。站点有自己的命令行时，使用 `eavekit_backup.__main__.add(子命令)` 加入。
 
 ## 设置
 
-| 键 | 名字 | 默认 | 说明 |
+| 键 | 名称 | 默认 | 说明 |
 |---|---|---|---|
 | `backup_ask` | “立即备份”的请求文件 | 空 | 站点有写入权限的文件；留空则不启用 |
-| `backup_away` | 未配置异地备份时提醒 | 开 | 已用其他方式异地保存的，可以关闭 |
+| `backup_away` | 未配置异地备份时提醒 | 开 | 已使用其他方式异地保存的，可以关闭 |
 
 ## 权限
 
@@ -67,76 +90,26 @@ kit = Kit(Site(), [Backup()])
 
 | 接口 | 谁能调 | 做什么 |
 |---|---|---|
-| `GET /admin/backups` | `backup:read` | 备份、演练、异地备份最近一次什么时候跑的、成没成、说了什么，有哪些备份，硬盘还剩多少 |
-| `POST /admin/backups/now` | `backup:run` | 现在备一次，十分钟内备过或者正等着就回 409 |
+| `GET /admin/backups` | `backup:read` | 返回备份、演练和异地备份最近一次的运行时间、结果和说明，以及备份列表和硬盘剩余空间 |
+| `POST /admin/backups/now` | `backup:run` | 立即备份，十分钟内已备份过或正在等待时返回 409 |
 
 ## 数据表
 
-没有。备份文件里有整个数据库，包括个人信息，都是加密的。只有不记日志的表（PostgreSQL 的 `UNLOGGED`），和说明写着 `不进备份` 的表（MySQL、MariaDB），不带内容，恢复出来是空表。插件有过期就该消失的数据，就放在这种表里。
+没有。备份文件包含整个数据库，包括个人信息，全部加密。
+
+不记录日志的表（PostgreSQL 的 `UNLOGGED`）和说明为 `不进备份` 的表（MySQL、MariaDB）只备份结构，不包含内容，恢复后为空表。插件中到期后应当消失的数据，应存放在这类表中。
 
 ## 停用和移除
 
-去掉插件后，备份文件和定时任务都还在，照常备份，只是没人提醒。不再要备份了，先停掉定时任务，再删备份文件夹。
+停用后，备份文件和定时任务保留，照常备份，只是不再提醒。不再需要备份时，先停用定时任务，再删除备份文件夹。
 
 ## 升级记录
 
 ### 0.2.10
 
-后台的按钮、提示、报错和设置名换成软件里通行的说法，例如“现在备一次”改成“立即备份”。设置的键、存着的值和接口都没有变，不用重新填。
+各版本的更新内容、升级方法和能否回退，见 [CHANGELOG.md](CHANGELOG.md)。
 
-带的窗闩换到 1.2.2。备份的格式和命令都没有变，以前的备份照样能用。
-
-要框架 0.1.25。没有升级步骤，能直接退回 0.2.9。
-
-### 0.2.9
-
-能备份、演练和恢复 MySQL、MariaDB，配置和命令一样，`backup` 写成 `mysql://` 开头的地址就是。要另外装 `pymysql`（`pip install 'eavekit-backup[mysql]'`）和版本不低于数据库的 `mysqldump`、`mysql`，MariaDB 是 `mariadb-dump`、`mariadb`。这两种只往空库里恢复。PostgreSQL 的备份没有变，以前的备份照样能用。
-
-要框架 0.1.25。没有升级步骤，能直接退回 0.2.8。
-
-### 0.2.8
-
-前端的写法换成 `blocks`，`backupPlugin({ menus })` 改成 `backupPlugin({ blocks })`，页面和地址不变。带上两张截图，插件管理 0.5.0 起在市场里看得到。页面上的时间按站点设的时区写（`host.zone`），站点没说就按设备的。
-
-要框架 0.1.23，它不再认老写法。没有升级步骤。要退回 0.2.7，框架一起退到 0.1.22。
-
-### 0.2.7
-
-本机备成过、却从来没有异地备份的，会一直提醒，直到传过一次，或者关掉 `backup_away`。升级后没设异地备份的站点会收到这条。已经在传还提醒的，看看 `offsite.toml` 里的 `status` 写了没有。说明里多了[从零恢复的清单](docs/commands.md#服务器没了从零恢复)。没有升级步骤，能直接退回 0.2.6。
-
-### 0.2.6
-
-写上了标签，简介换成好懂的一句，插件管理 0.3.2 起看得到。功能没变，没有升级步骤，能直接退回 0.2.5。
-
-### 0.2.5
-
-“上次备份”能放在首页、侧边栏、弹窗和顶栏，默认在首页，也能直接现在备一次。旧框架不认识这几块，照旧只有整页。没有升级步骤，能直接退回 0.2.4。
-
-### 0.2.4
-
-后台有现成的备份页，装了插件管理的站点，装上就有。要框架 0.1.10。没有升级步骤，能直接退回 0.2.3。
-
-### 0.2.3
-
-演练时不再拿临时的表核对条数，0.2.1 留下的备份也不会误报。没有升级步骤，能直接退回 0.2.2。
-
-### 0.2.2
-
-不记日志的表（`UNLOGGED`）只备份结构，不带内容，例如访问统计里数人用的临时标记。没有升级步骤，备份文件的格式没变，能直接退回 0.2.1，退回后先备一次再演练，不然条数会对不上。
-
-### 0.2.1
-
-后台能按名字找到它来安装。改“现在备一次”写在哪，要重新验证身份。备份一直失败时，三分钟才重试一次。要框架 0.1.5。没有升级步骤，能直接退回 0.2.0。
-
-### 0.2.0
-
-能在后台看有哪些备份，能点“现在备一次”。多了命令 `backups`、设置 `backup_ask`、权限 `backup:read` 和 `backup:run`。备份名单要等升级后第一次备份才有。异地备份和取回改成四个一起传，数据块全到了才传清单。没有升级步骤，备份文件的格式没变，能直接退回 0.1.0。
-
-### 0.1.0
-
-第一版，没有升级步骤。以前的备份能直接接着用。异地备份的 `prefix` 原来默认是 `sunpane`，没写过这一项的，先写上 `prefix = "sunpane"`，不然会整份重传到新的位置。
-
-## 动手改
+## 开发
 
 ```bash
 pip install vendor/*.whl
@@ -144,4 +117,8 @@ pip install --find-links vendor -e '.[dev]'
 pytest && (cd web && node --test)
 ```
 
-[怎么测](https://github.com/eavekit/eavekit/blob/main/docs/test-a-plugin.md) · [怎么发版](https://github.com/eavekit/eavekit/blob/main/docs/release.md)
+[测试方法](https://github.com/eavekit/eavekit/blob/main/docs/test-a-plugin.md) · [发版方法](https://github.com/eavekit/eavekit/blob/main/docs/release.md)
+
+## 许可证
+
+未公开，暂无许可证。
