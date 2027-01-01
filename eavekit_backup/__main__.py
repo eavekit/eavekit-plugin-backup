@@ -56,6 +56,11 @@ def new_key(_) -> None:
     print(b64(os.urandom(32)))
 
 
+def skipped(tables: list[str]) -> str:
+    """写明哪些表没有备份内容，误写了说明的才看得出来。"""
+    return f"。另有 {len(tables)} 张表只备份结构：{'、'.join(tables)}" if tables else ""
+
+
 def backup(args) -> None:
     ops = load(Ops, args.ops)
 
@@ -65,7 +70,7 @@ def backup(args) -> None:
             b.keep_before(ops, args.before, done["name"])
         gone = b.library(ops).prune(b.KEEP)["removed"]
         leave(ops.status, "list", b.listed(ops))
-        return f"{done['name']}，{done['files'][0]['size'] / 1024:.0f} KB，清理了 {gone} 份旧的", {}
+        return f"{done['name']}，{done['files'][0]['size'] / 1024:.0f} KB，清理了 {gone} 份旧的{skipped(done['empty'])}", {}
 
     if not args.if_asked:
         with b.locked(ops):
@@ -91,7 +96,7 @@ def check(args) -> None:
             got = b.drill(ops)
         if broken:
             raise SystemExit(f"最新的 {got['name']} 可以恢复，但旧备份中有 {len(broken)} 个文件已损坏：{'、'.join(broken[:5])}")
-        return f"{got['name']} 能恢复，{len(got['table_counts'])} 张表条数一致", {"name": got["name"]}
+        return f"{got['name']} 能恢复，{len(got['table_counts'])} 张表条数一致{skipped(got['empty'])}", {"name": got["name"]}
 
     noted(ops.status, "backup-check", work)
 

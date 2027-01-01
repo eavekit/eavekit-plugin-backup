@@ -150,7 +150,7 @@ def intact(ops, name: str) -> None:
 
 
 def create(ops, now: datetime | None = None) -> dict:
-    """在线备份，不用停服务。条数和数据是同一刻的，演练时要一条不差。"""
+    """在线备份，不用停服务。条数和数据是同一刻的，演练时要一条不差。empty 是只备份了结构的表。"""
     repo, now = library(ops), now or datetime.now(timezone(timedelta(hours=ops.hours)))
     engine = create_engine(driver(ops.backup)).execution_options(isolation_level="REPEATABLE READ")
     with tempfile.TemporaryDirectory() as temp, engine.begin() as conn:
@@ -160,9 +160,10 @@ def create(ops, now: datetime | None = None) -> dict:
         else:
             snapshot, counts = conn.scalar(text("SELECT pg_export_snapshot()")), _counts(conn)
             _tool("pg_dump", ops.backup, "--format=custom", "--no-owner", "--no-acl", "--no-unlogged-table-data", *_without(conn), f"--snapshot={snapshot}", f"--file={dump}")
+        empty = sorted(_short(conn))
         done = repo.take(f"{now:%Y%m%d-%H%M%S}", [("dump", dump)], required=["dump"], created=now.timestamp(), table_counts=counts)
     engine.dispose()
-    return done
+    return {**done, "empty": empty}
 
 
 def restore(ops, name: str, url: str) -> dict:
@@ -195,7 +196,7 @@ def _load(url: str, temp: Path, head: dict) -> dict:
 
 
 def drill(ops) -> dict:
-    """把最新的备份恢复到临时库，逐表核对条数，再删掉临时库。"""
+    """把最新的备份恢复到临时库，逐表核对条数，再删掉临时库。empty 是只备份了结构、没有核对的表。"""
     name, temp = newest(library(ops)), driver(ops.backup).set(database=ops.drill)
     if ops.drill == driver(ops.backup).database:
         raise RuntimeError("演练用的库不能是正在用的库")
@@ -216,4 +217,4 @@ def drill(ops) -> dict:
     then = {t: n for t, n in head["table_counts"].items() if t not in short}  # 0.2.1 以前的备份连临时表也数了
     if found != then:
         raise RuntimeError(f"恢复出来的条数对不上：备份时 {then}，恢复后 {found}")
-    return head
+    return {**head, "empty": sorted(short - set(head["table_counts"]))}
