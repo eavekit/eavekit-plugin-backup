@@ -1,6 +1,6 @@
 [project]
 name = "eavekit-backup"
-version = "0.2.11+eave"  # 发版改这里、插件类里的 version、web/package.json、CHANGELOG.md 和 README.md 的升级记录，测试会核对
+version = "0.2.12+eave"  # 发版改这里、插件类里的 version、web/package.json、CHANGELOG.md 和 README.md 的升级记录，测试会核对
 description = "每日加密备份，定期恢复演练，支持异地备份"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -10,6 +10,7 @@ from eavekit import Refuse
 
 HOUR, DAY = 3600, 86_400
 RETRY = 180  # 没备成的，隔三分钟再试
+LONGEST = 1000  # 结果最多记多少字
 GAP = 600  # 刚备过的，隔十分钟才能再点
 # 备份、演练、异地备份各自跑完后，在共用的文件夹里记一笔。太久没记，说明定时任务没跑
 NOTES = {"backup": ("备份", 26 * HOUR), "backup-check": ("恢复演练", 33 * DAY), "send-backups": ("异地备份", 26 * HOUR)}
@@ -27,7 +28,7 @@ def leave(folder: str, name: str, what) -> None:
 
 def note(folder: str, job: str, ok: bool, text: str = "", **more) -> None:
     """跑完记一笔，站点靠它知道备份好不好。"""
-    leave(folder, job, {"at": int(time.time()), "ok": ok, "text": text[:300], **more})
+    leave(folder, job, {"at": int(time.time()), "ok": ok, "text": text if len(text) <= LONGEST else text[:LONGEST - 1] + "…", **more})
 
 
 def asked(file: str | Path, folder: str | Path) -> float | None:

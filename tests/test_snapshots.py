@@ -69,19 +69,25 @@ def test_backup_drill_and_restore(ops, db):
         db.execute(text("DROP DATABASE backup_restored" + ("" if MYSQL else " WITH (FORCE)")))
 
 
-def test_temporary_tables_come_back_empty(ops, db):
-    db.execute(text("CREATE TABLE marks (tag text) COMMENT '不进备份'" if MYSQL else "CREATE UNLOGGED TABLE marks (tag text)"))
-    db.execute(text("INSERT INTO marks VALUES ('过期就该没了')"))
-    name = b.create(ops)["name"]
-    assert "marks" not in b.drill(ops)["table_counts"]
+@pytest.mark.parametrize("name", ["marks", 'Odd.* "marks"'])
+@pytest.mark.parametrize("how", ["COMMENT"] if MYSQL else ["COMMENT", "UNLOGGED"])
+def test_temporary_tables_come_back_empty(ops, db, how, name):
+    marks = db.dialect.identifier_preparer.quote(name)
+    db.execute(text(f"CREATE {'UNLOGGED' if how == 'UNLOGGED' else ''} TABLE {marks} (tag text)" + (" COMMENT '不进备份'" if MYSQL else "")))
+    if how == "COMMENT" and not MYSQL:
+        db.execute(text(f"COMMENT ON TABLE {marks} IS '不进备份'"))
+    db.execute(text(f"INSERT INTO {marks} VALUES ('过期就该没了')"))
+    done, tried = b.create(ops), b.drill(ops)
+    taken, told = done["name"], tried["table_counts"]
+    assert name not in told and told["notes"] == 1 and done["empty"] == tried["empty"] == [name]
     db.execute(text("DROP DATABASE IF EXISTS backup_restored"))
     db.execute(text(NEW))
     url = b.driver(PG).set(database="backup_restored")
     try:
-        b.restore(ops, name, url.render_as_string(hide_password=False))
+        b.restore(ops, taken, url.render_as_string(hide_password=False))
         engine = create_engine(url)
         with engine.connect() as conn:
-            assert conn.scalar(text("SELECT count(*) FROM marks")) == 0
+            assert conn.scalar(text(f"SELECT count(*) FROM {marks}")) == 0
         engine.dispose()
     finally:
         db.execute(text("DROP DATABASE backup_restored" + ("" if MYSQL else " WITH (FORCE)")))
@@ -96,6 +102,29 @@ def test_old_backups_counted_temporary_tables_too(ops, db, monkeypatch):
         old.setattr(b, "_short", lambda conn: set())
         b.create(ops)
     assert b.drill(ops)["table_counts"]["marks"] == 1
+
+
+def test_says_which_tables_are_left_empty(ops, db, monkeypatch, tmp_path, capsys):
+    """误写了说明的表不能悄悄不进备份：命令和页面都说得出是哪几张。"""
+    (tmp_path / "status").mkdir()
+    (tmp_path / "ops.toml").write_text(f'backup = "{PG}"\nbackup_key = "{ops.backup_key}"\nfolder = "{ops.folder}"\nstatus = "{tmp_path / "status"}"\n', "utf-8")
+    page = lambda: {x["job"]: x["text"] for x in Notes(tmp_path / "status").last()}
+
+    def run(job):
+        monkeypatch.setattr(sys, "argv", ["eavekit-backup", "--ops", str(tmp_path / "ops.toml"), job])
+        commands.main()
+        return capsys.readouterr().out.strip()
+
+    for job in ("backup", "backup-check"):
+        assert "只备份结构" not in run(job)
+    for name in ("marks", "codes"):
+        db.execute(text(f"CREATE TABLE {name} (tag text)" + (" COMMENT '不进备份'" if MYSQL else "")))
+        if not MYSQL:
+            db.execute(text(f"COMMENT ON TABLE {name} IS '不进备份'"))
+    time.sleep(1.1)  # 名字精确到秒
+    for job in ("backup", "backup-check"):
+        said = run(job)
+        assert said.endswith("。另有 2 张表只备份结构：codes、marks") and page()[job] == said
 
 
 def test_drill_notices_a_bad_backup(ops):

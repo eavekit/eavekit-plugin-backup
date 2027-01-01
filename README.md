@@ -2,7 +2,7 @@
 
 # 备份
 
-[![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.2.11-blue)](https://github.com/eavekit/eavekit-plugin-backup/releases/latest)
+[![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.2.12-blue)](https://github.com/eavekit/eavekit-plugin-backup/releases/latest)
 [![测试](https://github.com/eavekit/eavekit-plugin-backup/actions/workflows/check.yml/badge.svg?event=pull_request)](https://github.com/eavekit/eavekit-plugin-backup/actions/workflows/check.yml)
 [![框架](https://img.shields.io/badge/%E6%A1%86%E6%9E%B6-%E2%89%A5%200.1.25-blue)](https://github.com/eavekit/eavekit/releases)
 [![Python](https://img.shields.io/badge/Python-%E2%89%A5%203.12-blue)](https://www.python.org/downloads/)
@@ -97,7 +97,12 @@ import backup from 'eavekit-backup-web/page.js'
 
 没有。备份文件包含整个数据库，包括个人信息，全部加密。
 
-不记录日志的表（PostgreSQL 的 `UNLOGGED`）和说明为 `不进备份` 的表（MySQL、MariaDB）只备份结构，不包含内容，恢复后为空表。插件中到期后应当消失的数据，应存放在这类表中。
+说明（`COMMENT`）为 `不进备份` 的表和 PostgreSQL 中不记录日志的表（`UNLOGGED`）只备份结构，不包含内容，恢复后为空表。插件中到期后应当消失的数据，应存放在说明为 `不进备份` 的表中。`UNLOGGED` 的表在数据库异常终止后会清空，只适合存放丢失也没有影响的临时数据。
+
+备份和演练的结果会列出只备份结构的表，例如“另有 2 张表只备份结构：a、b”，在命令输出和后台的“备份”页中都能看到。请确认其中没有需要保留的表。
+
+- 其他表不要用外键指向这些表。PostgreSQL 中，外键有值时恢复会失败，演练也会报错；MySQL 和 MariaDB 能够恢复，但外键指向的行不存在。
+- PostgreSQL 的分区表，主表和每个分区都要写说明。只写主表时，分区的内容仍会进入备份；只写分区时，演练会因行数不一致而报错。
 
 ## 停用和移除
 
@@ -105,7 +110,7 @@ import backup from 'eavekit-backup-web/page.js'
 
 ## 升级记录
 
-### 0.2.11
+### 0.2.12
 
 各版本的更新内容、升级方法和能否回退，见 [CHANGELOG.md](CHANGELOG.md)。
 
