@@ -50,15 +50,24 @@ def _drop_new_settings(source: Path, target: Path) -> None:
 
 
 def _counts(conn) -> dict[str, int]:
-    """各表几条。不记日志的表（UNLOGGED）是临时数据，备份不带它的内容，也就不数。"""
+    """各表几条。_short 里的表备份不带内容，也就不数。"""
     quote = conn.dialect.identifier_preparer.quote
     return {t: conn.scalar(text(f"SELECT count(*) FROM {quote(t)}")) for t in sorted(set(inspect(conn).get_table_names()) - _short(conn))}
 
 
 def _short(conn) -> set[str]:
+    """只备份结构的表：说明写着“不进备份”的，和 PostgreSQL 上不记日志的（UNLOGGED）。"""
     if conn.dialect.name == "mysql":
         return mysql.short(conn)
-    return set(conn.scalars(text("SELECT relname FROM pg_class WHERE relpersistence = 'u' AND relnamespace = current_schema()::regnamespace")))
+    return set(conn.scalars(text("SELECT relname FROM pg_class WHERE relkind IN ('r', 'p') AND relnamespace = current_schema()::regnamespace"
+                                 " AND (relpersistence = 'u' OR obj_description(oid, 'pg_class') = :skip)"), {"skip": mysql.SKIP}))
+
+
+def _without(conn) -> list[str]:
+    """叫 pg_dump 不带这些表的内容。它把名字当通配符看，加上双引号才是原样。"""
+    quote = lambda name: '"' + name.replace('"', '""') + '"'
+    schema = conn.scalar(text("SELECT current_schema()"))
+    return [f"--exclude-table-data={quote(schema)}.{quote(t)}" for t in sorted(_short(conn))]
 
 
 def library(ops) -> Repo:
@@ -150,7 +159,7 @@ def create(ops, now: datetime | None = None) -> dict:
             counts = mysql.dump(engine.url, conn, dump)
         else:
             snapshot, counts = conn.scalar(text("SELECT pg_export_snapshot()")), _counts(conn)
-            _tool("pg_dump", ops.backup, "--format=custom", "--no-owner", "--no-acl", "--no-unlogged-table-data", f"--snapshot={snapshot}", f"--file={dump}")
+            _tool("pg_dump", ops.backup, "--format=custom", "--no-owner", "--no-acl", "--no-unlogged-table-data", *_without(conn), f"--snapshot={snapshot}", f"--file={dump}")
         done = repo.take(f"{now:%Y%m%d-%H%M%S}", [("dump", dump)], required=["dump"], created=now.timestamp(), table_counts=counts)
     engine.dispose()
     return done
