@@ -9,7 +9,9 @@ from pathlib import Path
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import URL
 
-SKIP = "不进备份"  # 表的说明写着这几个字的，是临时数据，只备份结构
+from .text import T
+
+SKIP = "不进备份"  # i18n: 写在数据库里，不能改。表的说明写着这几个字的，是临时数据，只备份结构
 END = b"-- Dump completed"
 _ROW = re.compile(rb"INSERT INTO `((?:[^`]|``)+)` VALUES ")
 _GRANT = re.compile(r"(GRANT|REVOKE) (.+?) ON (?:TABLE )?([`\"]?)((?:[^`\"]|``)+)\3\.\* (?:TO|FROM) ")
@@ -54,7 +56,7 @@ def _check_triggers(conn) -> None:
         if roles and roles != "NONE":  # 权限是从角色来的，要点名才会展开
             ask = "SHOW GRANTS FOR CURRENT_USER() USING " + roles.replace(":", r"\:")
     if not _may_dump_triggers(list(conn.scalars(text(ask))), base):
-        raise RuntimeError(f"备份账号没有整个库的 TRIGGER 权限，备份里会缺少触发器，已停止。先执行 GRANT TRIGGER ON `{base}`.* TO 备份账号，再重新备份")
+        raise RuntimeError(T("trigger", base=base))
 
 
 @contextmanager
@@ -74,14 +76,14 @@ def _login(u: URL, folder: str):
 def _run(what: list[str], **more) -> None:
     done = subprocess.run(what, stderr=subprocess.PIPE, **more)
     if done.returncode:
-        raise RuntimeError(f"{what[0]} 失败：{done.stderr.decode(errors='replace').strip()[-500:]}")
+        raise RuntimeError(T("tool.failed", tool=what[0], said=done.stderr.decode(errors="replace").strip()[-500:]))
 
 
 def _tools(maria: bool) -> tuple[str, str]:
     """导出和导入各用哪个命令。MariaDB 的优先用它自己的，没有就用 mysql 开头的。"""
     names = ("mariadb-dump", "mariadb") if maria and shutil.which("mariadb-dump") else ("mysqldump", "mysql")
     if lost := [n for n in names if not shutil.which(n)]:
-        raise RuntimeError(f"要先装上 {'、'.join(lost)}，版本不低于数据库")
+        raise RuntimeError(T("tools", names=lost))
     return names
 
 
@@ -105,7 +107,7 @@ def dump(u: URL, conn, file: Path) -> dict[str, int]:
                 counts[m[1].replace(b"``", b"`").decode()] += 1
             ends += row.startswith(END)
     if ends != 1 + bool(skip):
-        raise RuntimeError(f"{tool} 没有导完")
+        raise RuntimeError(T("unfinished", tool=tool))
     return counts
 
 

@@ -2,10 +2,11 @@
 
 import time
 
-from eavekit import Permission, Plugin, Setting
+from eavekit import Permission, Plugin, Setting, i18n
 from fastapi import APIRouter
 
 from .notes import Notes
+from .text import T
 
 
 class Backup(Plugin):
@@ -13,13 +14,13 @@ class Backup(Plugin):
     title = "备份"
     tags = ("数据", "安全")
     protocol = "0.1"
-    version = "0.2.12"
+    version = "0.2.13"
     project = "eavekit/eavekit-plugin-backup"
     needs = ("storage",)
-    permissions = (Permission("backup:read", "查看备份状态", "备份"), Permission("backup:run", "立即备份", "备份"))
+    permissions = (Permission("backup:read", T("perm.read"), T("plugin.title")), Permission("backup:run", T("perm.run"), T("plugin.title")))
     settings = (
-        Setting("backup_ask", "“立即备份”的请求文件", "", "站点有写入权限的文件；留空则不启用", careful=True),
-        Setting("backup_away", "未配置异地备份时提醒", True, "硬盘损坏时，本机备份会与数据一同丢失。已用其他方式异地保存的，可以关闭"),
+        Setting("backup_ask", T("set.ask"), "", T("set.ask.help"), careful=True),
+        Setting("backup_away", T("set.away"), True, T("set.away.help")),
     )
     slots = {"monitor.checks": "troubles"}
 
@@ -39,7 +40,8 @@ class Backup(Plugin):
         def last(me=self.kit.host.user("backup:read")):
             """备份、演练、异地备份最近一次怎样，有哪些备份，硬盘还剩多少"""
             when = self.notes.asked()
-            return {"jobs": self.notes.last(), "disk": self.notes.disk(), "items": self.notes.items(), "asked": when and int(when * 1000), "can_ask": bool(self.notes.ask())}
+            return {"jobs": i18n.local(self.notes.last()), "disk": self.notes.disk(),
+                    "items": self.notes.items(), "asked": when and int(when * 1000), "can_ask": bool(self.notes.ask())}
 
         @api.post("/admin/backups/now")
         def now(db=self.kit.host.db(), me=self.kit.host.user("backup:run")):

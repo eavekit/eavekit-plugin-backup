@@ -36,5 +36,5 @@ def load(cls, path):
     data = tomllib.loads(Path(path).read_text("utf-8"))
     data.pop("other", None)
     if unknown := set(data) - {f.name for f in fields(cls)}:
-        raise ValueError(f"{path} 里有不认识的项：{'、'.join(sorted(unknown))}")
+        raise ValueError(f"{path} 里有不认识的项：{'、'.join(sorted(unknown))}")  # i18n: 命令行
     return cls(**data)

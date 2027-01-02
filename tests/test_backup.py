@@ -6,10 +6,13 @@ import sys
 import time
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from eavekit_backup import __main__ as commands
 from eavekit_backup.config import Offsite, Ops, load
 from eavekit_backup.notes import NOTES, due, leave, note
+from eavekit_backup.text import T
 
 
 @pytest.fixture
@@ -164,10 +167,26 @@ def test_a_failed_command_is_noted(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="还没有备份"):
         run(monkeypatch, "--offsite", tmp_path / "off.toml", "send-backups")
     got = json.loads((tmp_path / "send-backups.json").read_text("utf-8"))
-    assert got["ok"] is False and got["text"] == "本机还没有备份"
+    assert got["ok"] is False and got["text"] == "还没有备份"
     assert load(Offsite, tmp_path / "off.toml").prefix == "backup"
 
 
 def test_new_key(monkeypatch, capsys):
     run(monkeypatch, "new-backup-key")
     assert len(capsys.readouterr().out.strip()) >= 43
+
+
+def test_in_english(site, kit, monkeypatch, tmp_path):
+    """命令记下的中文，英文放在旁边。旧版本记下的只有中文，照样显示。"""
+    site.languages = ("zh-CN", "en")
+    folder = site.data_dir("backup")
+    monkeypatch.setattr(commands.offsite, "send", lambda *_: (_ for _ in ()).throw(RuntimeError(T("half", n=8))))
+    (tmp_path / "off.toml").write_text(f'address = "https://x"\nregion = "r"\nkey_id = "i"\nkey_secret = "s"\nfolder = "{tmp_path}/none"\nstatus = "{folder}"\n', "utf-8")
+    with pytest.raises(RuntimeError):
+        run(monkeypatch, "--offsite", tmp_path / "off.toml", "send-backups")
+    leave(folder, "backup", {"at": 1, "ok": False, "text": "以前的"})
+    app = FastAPI()
+    app.include_router(kit.router())
+    jobs = TestClient(app, headers={"x-can": "backup:read", "accept-language": "en"}).get("/admin/backups").json()["jobs"]
+    assert [j["name"] for j in jobs] == ["Backup", "Restore drill", "Off-site backup"]
+    assert jobs[0]["text"] == "以前的" and jobs[2]["text"].startswith("Nothing was removed: 8 off-site files are missing")
