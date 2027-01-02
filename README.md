@@ -2,6 +2,8 @@
 
 # 备份
 
+简体中文 | [English](README.en.md)
+
 [![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.2.13-blue)](https://github.com/eavekit/eavekit-plugin-backup/releases/latest)
 [![测试](https://github.com/eavekit/eavekit-plugin-backup/actions/workflows/check.yml/badge.svg?event=pull_request)](https://github.com/eavekit/eavekit-plugin-backup/actions/workflows/check.yml)
 [![框架](https://img.shields.io/badge/%E6%A1%86%E6%9E%B6-%E2%89%A5%200.1.32-blue)](https://github.com/eavekit/eavekit/releases)
