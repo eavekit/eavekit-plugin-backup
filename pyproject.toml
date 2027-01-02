@@ -1,12 +1,12 @@
 [project]
 name = "eavekit-backup"
-version = "0.2.12+eave"  # 发版改这里、插件类里的 version、web/package.json、CHANGELOG.md 和 README.md 的升级记录，测试会核对
+version = "0.2.13+eave"  # 发版改这里、插件类里的 version、web/package.json、CHANGELOG.md 和 README.md 的升级记录，测试会核对
 description = "每日加密备份，定期恢复演练，支持异地备份"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["eavekit>=0.1.25,<0.2", "sunlatch>=1.0,<2", "psycopg[binary]>=3.2"]
+dependencies = ["eavekit>=0.1.32,<0.2", "sunlatch>=1.0,<2", "psycopg[binary]>=3.2"]
 
 [project.optional-dependencies]
 mysql = ["pymysql[rsa]>=1.1"]
@@ -20,10 +20,10 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["eavekit_backup"]
+packages = ["eavekit_backup", "eavekit_backup.locales"]
 
 [tool.setuptools.package-data]
-eavekit_backup = ["icon.svg", "shots/*"]
+eavekit_backup = ["locales/*.json", "icon.svg", "shots/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -16,6 +16,8 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from sunlatch.snapshots import Repo
 
+from .text import T
+
 INDEX = "objects.idx"
 AT_ONCE = 4  # 几个一起传，每个最大 4 MB
 WAITS = (1, 5, 20)  # 传到一半本机在清理，隔几秒重来
@@ -49,9 +51,9 @@ class Bucket:
                 return got.read()
         except urllib.error.HTTPError as e:
             code = (ET.fromstring(e.read() or b"<e/>").findtext("{*}Code") or "") if e.headers.get_content_type().endswith("xml") else ""
-            raise RuntimeError(f"对象存储回了 {e.code} {code}".strip()) from None
+            raise RuntimeError(T("store.said", code=f"{e.code} {code}".strip())) from None
         except OSError as e:
-            raise RuntimeError("无法连接对象存储，请稍后重试") from e
+            raise RuntimeError(T("store.lost")) from e
 
     def list(self) -> dict[str, int]:
         """已经有哪些文件，各多大。"""
@@ -107,7 +109,7 @@ def _send(folder: Path, bucket: Bucket) -> dict:
         name, size, digest = line.split()
         here[name] = (int(size), digest)
     if not any(name.startswith("snapshots/") for name in here):
-        raise RuntimeError("本机还没有备份")
+        raise RuntimeError(T("none"))
     there = bucket.list()
 
     def one(name: str) -> None:
@@ -116,7 +118,7 @@ def _send(folder: Path, bucket: Bucket) -> dict:
         except FileNotFoundError:
             content = b""
         if hashlib.sha256(content).hexdigest() != here[name][1]:
-            raise Changed(f"本机备份文件 {name} 已损坏，未同步到异地")
+            raise Changed(T("changed", name=name))
         bucket.put(name, content)
 
     new = sorted(name for name, (size, _) in here.items() if there.get(name) != size)
@@ -125,7 +127,7 @@ def _send(folder: Path, bucket: Bucket) -> dict:
     bucket.put(INDEX, index)  # 就传开头读到的那份，后来添的还没传
     old = sorted(there.keys() - here.keys() - {INDEX}, reverse=True)  # 先删清单再删数据块
     if len(old) > FEW and len(old) * 2 > len(there):  # 本机的备份多半出事了，不能跟着删
-        raise RuntimeError(f"异地有 {len(old)} 个文件本机没有，超过一半，没有删。先看看本机的备份是不是丢了")
+        raise RuntimeError(T("half", n=len(old)))
     for name in old:
         bucket.remove(name)
     return {"sent": len(new), "removed": len(old), "total": len(here),
@@ -136,20 +138,20 @@ def fetch(bucket: Bucket, folder: Path) -> int:
     """服务器没了的时候，从异地取回来，再用 restore 恢复。返回有几份备份。"""
     folder.mkdir(parents=True, exist_ok=True)
     if any(folder.iterdir()):
-        raise RuntimeError("要放进一个空文件夹")
+        raise RuntimeError("要放进一个空文件夹")  # i18n: 命令行
     root = folder.resolve()
 
     def one(name: str) -> None:
         file = (root / name).resolve()
         if not file.is_relative_to(root):
-            raise RuntimeError(f"文件名不对：{name}")
+            raise RuntimeError(f"文件名不对：{name}")  # i18n: 命令行
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(bucket.get(name))
 
     _together(one, list(bucket.list()))
     repo = Repo(folder, None)
     if bad := repo.verify_cipher()["bad"]:
-        raise RuntimeError(f"取回来的有 {len(bad)} 个文件不对：{'、'.join(bad[:5])}")
+        raise RuntimeError(f"取回来的有 {len(bad)} 个文件不对：{'、'.join(bad[:5])}")  # i18n: 命令行
     if not (count := len(repo.snapshots())):
-        raise RuntimeError("那边一份备份都没有，看看 prefix 和存储桶写对没有")
+        raise RuntimeError("那边一份备份都没有，看看 prefix 和存储桶写对没有")  # i18n: 命令行
     return count

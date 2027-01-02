@@ -2,9 +2,9 @@
 
 # 备份
 
-[![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.2.12-blue)](https://github.com/eavekit/eavekit-plugin-backup/releases/latest)
+[![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.2.13-blue)](https://github.com/eavekit/eavekit-plugin-backup/releases/latest)
 [![测试](https://github.com/eavekit/eavekit-plugin-backup/actions/workflows/check.yml/badge.svg?event=pull_request)](https://github.com/eavekit/eavekit-plugin-backup/actions/workflows/check.yml)
-[![框架](https://img.shields.io/badge/%E6%A1%86%E6%9E%B6-%E2%89%A5%200.1.25-blue)](https://github.com/eavekit/eavekit/releases)
+[![框架](https://img.shields.io/badge/%E6%A1%86%E6%9E%B6-%E2%89%A5%200.1.32-blue)](https://github.com/eavekit/eavekit/releases)
 [![Python](https://img.shields.io/badge/Python-%E2%89%A5%203.12-blue)](https://www.python.org/downloads/)
 
 每日加密备份，定期恢复演练，支持异地备份。
@@ -17,6 +17,7 @@
 - 支持异地备份到对象存储。上传的内容已加密，本机备份突然大量减少时不会同步删除。
 - 在后台查看备份、演练和异地备份的状态，可以点击“立即备份”。
 - 长时间没有备份、备份失败、一直没有异地备份或硬盘将满时，交给告警插件。
+- 界面支持简体中文和英文。
 
 备份由服务器上的定时任务使用单独的账号执行，网页无法接触备份密钥。
 
@@ -24,7 +25,7 @@
 
 ## 安装和开关
 
-需要协议 0.1，创建插件时无需参数。支持备份 PostgreSQL、MySQL 和 MariaDB，不支持 SQLite。
+需要协议 0.1、框架 0.1.32，创建插件时无需参数。支持备份 PostgreSQL、MySQL 和 MariaDB，不支持 SQLite。
 
 ```bash
 pip install vendor/*.whl
@@ -110,7 +111,7 @@ import backup from 'eavekit-backup-web/page.js'
 
 ## 升级记录
 
-### 0.2.12
+### 0.2.13
 
 各版本的更新内容、升级方法和能否回退，见 [CHANGELOG.md](CHANGELOG.md)。
 

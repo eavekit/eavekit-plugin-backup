@@ -8,12 +8,14 @@ from pathlib import Path
 
 from eavekit import Refuse
 
+from .text import T, again, told
+
 HOUR, DAY = 3600, 86_400
 RETRY = 180  # 没备成的，隔三分钟再试
 LONGEST = 1000  # 结果最多记多少字
 GAP = 600  # 刚备过的，隔十分钟才能再点
 # 备份、演练、异地备份各自跑完后，在共用的文件夹里记一笔。太久没记，说明定时任务没跑
-NOTES = {"backup": ("备份", 26 * HOUR), "backup-check": ("恢复演练", 33 * DAY), "send-backups": ("异地备份", 26 * HOUR)}
+NOTES = {"backup": (T("job.backup"), 26 * HOUR), "backup-check": (T("job.check"), 33 * DAY), "send-backups": (T("job.send"), 26 * HOUR)}
 
 
 def leave(folder: str, name: str, what) -> None:
@@ -27,8 +29,9 @@ def leave(folder: str, name: str, what) -> None:
 
 
 def note(folder: str, job: str, ok: bool, text: str = "", **more) -> None:
-    """跑完记一笔，站点靠它知道备份好不好。"""
-    leave(folder, job, {"at": int(time.time()), "ok": ok, "text": text if len(text) <= LONGEST else text[:LONGEST - 1] + "…", **more})
+    """跑完记一笔，站点靠它知道备份好不好。text 存中文，其他语言在 said 里，旧版不看。"""
+    text = text if len(text) <= LONGEST else text[:LONGEST - 1] + "…"
+    leave(folder, job, {"at": int(time.time()), "ok": ok, "text": text, "said": told(text), **more})
 
 
 def asked(file: str | Path, folder: str | Path) -> float | None:
@@ -79,13 +82,13 @@ class Notes:
     def please(self) -> float:
         """现在备一次。站点自己不能备份，只留个记号，由服务器上的定时任务来跑。"""
         if not (file := self.ask()):
-            raise Refuse("未启用“立即备份”，请先在站点配置中填写 backup_ask", 422)
+            raise Refuse(T("ask.off"), 422)
         if self.asked() or fresh(self.folder):
-            raise Refuse("刚完成备份，或备份正在等待执行", 409)
+            raise Refuse(T("ask.busy"), 409)
         try:
             Path(file).touch()
         except OSError:
-            raise Refuse(f"无法写入 {file}，请检查文件夹权限", 503) from None
+            raise Refuse(T("ask.write", file=file), 503) from None
         return Path(file).stat().st_mtime
 
     def last(self) -> list[dict]:
@@ -93,7 +96,7 @@ class Notes:
         out = []
         for job, (name, _) in NOTES.items():
             got = read(self.folder, job) or {}
-            out.append({"job": job, "name": name, "at": got["at"] * 1000 if got else None, "ok": got.get("ok"), "text": got.get("text", "")})
+            out.append({"job": job, "name": name, "at": got["at"] * 1000 if got else None, "ok": got.get("ok"), "text": again(got.get("text", ""), got.get("said"))})
         late = self.check()
         return [{**x, "late": x["ok"] is not False and f"backup {x['job']}" in late} for x in out]
 
@@ -109,18 +112,18 @@ class Notes:
             except FileNotFoundError:
                 if job == "send-backups":  # 没设置异地备份。本机备成过才说，不然一装好就催
                     if self.away() and (read(self.folder, "backup") or {}).get("ok"):
-                        out["backup away"] = "未配置异地备份。服务器损坏时，备份会与数据一同丢失"
+                        out["backup away"] = T("warn.away")
                     continue
                 got = {"at": self.started, "ok": True}  # 刚装好，还没轮到它
             except ValueError:
                 got = {"at": 0, "ok": True}
             if not got["ok"]:
-                out[f"backup {job}"] = f"{name}失败：{got['text']}"
+                out[f"backup {job}"] = T("warn.failed", name=name, text=again(got["text"], got.get("said")))
             elif got["at"] < now - longest:
-                out[f"backup {job}"] = f"{name}长时间未执行，请检查服务器上的定时任务"
+                out[f"backup {job}"] = T("warn.late", name=name)
         if (when := self.asked()) and when < now - 2 * GAP:  # 刚备过时点的，要先等够间隔
-            out["backup asked"] = "“立即备份”长时间未执行，请检查服务器上的定时任务"
+            out["backup asked"] = T("warn.asked")
         disk = self.disk()
         if disk["free"] < disk["total"] * 0.1:
-            out["backup disk"] = f"服务器磁盘空间不足，剩余 {disk['free'] / 1e9:.1f} GB"
+            out["backup disk"] = T("warn.disk", free=f"{disk['free'] / 1e9:.1f}")
         return out
